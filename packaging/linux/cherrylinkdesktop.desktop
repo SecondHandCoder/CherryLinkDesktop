@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=CherryLink Desktop
+Name[zh_CN]=CherryLink 调试与烧写工具
+Comment=Cross-platform CMSIS-DAP v2, Flash/EEPROM Programmer & Serial Console
+Comment[zh_CN]=跨平台 CMSIS-DAP v2 调试烧写器、Flash/EEPROM 编程器与高性能串口终端
+Exec=/opt/CherryLinkDesktop/CherryLinkDesktop
+Icon=cherrylinkdesktop
+Terminal=false
+Categories=Development;Electronics;Engineering;Utility;
+Keywords=CMSIS-DAP;SWD;JTAG;Flash;EEPROM;Serial;CherryLink;
+StartupWMClass=CherryLinkDesktop

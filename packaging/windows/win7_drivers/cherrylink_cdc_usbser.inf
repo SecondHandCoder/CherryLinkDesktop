@@ -1,0 +1,46 @@
+; CherryLink USB-CDC Virtual COM Port Driver (Windows 7)
+; Matches composite Application interface MI_01 (VID_1A86 & PID_0204)
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Ports
+ClassGUID   = {4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = 11/29/2026,1.0.0.0
+
+[Manufacturer]
+%ManufacturerName% = DeviceList, NTx86, NTamd64
+
+[DeviceList.NTx86]
+%CdcDeviceName% = DriverInstall, USB\VID_1A86&PID_0204&MI_01
+
+[DeviceList.NTamd64]
+%CdcDeviceName% = DriverInstall, USB\VID_1A86&PID_0204&MI_01
+
+[DriverInstall]
+Include   = mdmcpq.inf
+CopyFiles = FakeModemCopyFileSection
+AddReg    = DriverInstall.AddReg
+
+[DriverInstall.AddReg]
+HKR,,DevLoader,,*ntkern
+HKR,,NTMPDriver,,usbser.sys
+HKR,,EnumPropPages32,,"MsPorts.dll,SerialPortPropPageProvider"
+
+[DriverInstall.Services]
+Include    = mdmcpq.inf
+AddService = usbser, 0x00000002, DriverService
+
+[DriverService]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\usbser.sys
+LoadOrderGroup = Base
+
+[Strings]
+ProviderName     = "SecondHandCoder"
+ManufacturerName = "SecondHandCoder"
+CdcDeviceName    = "CherryLink USB Serial Port (CDC)"
+ServiceDesc      = "USB Serial Driver (usbser.sys)"

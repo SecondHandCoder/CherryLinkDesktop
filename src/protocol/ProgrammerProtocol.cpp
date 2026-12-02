@@ -1,0 +1,1287 @@
+#include "protocol/ProgrammerProtocol.h"
+
+#include "transport/UsbBulkTransport.h"
+
+#include <cstring>
+
+namespace CherryLink
+{
+namespace
+{
+
+void appendU16Le(QByteArray &buf, uint16_t v)
+{
+    buf.append(static_cast<char>(v & 0xFFU));
+    buf.append(static_cast<char>((v >> 8) & 0xFFU));
+}
+
+void appendU32Le(QByteArray &buf, uint32_t v)
+{
+    buf.append(static_cast<char>(v & 0xFFU));
+    buf.append(static_cast<char>((v >> 8) & 0xFFU));
+    buf.append(static_cast<char>((v >> 16) & 0xFFU));
+    buf.append(static_cast<char>((v >> 24) & 0xFFU));
+}
+
+uint16_t readU16Le(const QByteArray &buf, int offset)
+{
+    return static_cast<uint16_t>(static_cast<uint8_t>(buf[offset])) |
+           (static_cast<uint16_t>(static_cast<uint8_t>(buf[offset + 1])) << 8);
+}
+
+uint32_t readU32Le(const QByteArray &buf, int offset)
+{
+    return static_cast<uint32_t>(static_cast<uint8_t>(buf[offset])) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(buf[offset + 1])) << 8) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(buf[offset + 2])) << 16) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(buf[offset + 3])) << 24);
+}
+
+bool checkProgReplyHeader(const QByteArray &resp, uint8_t expectedSub, int minLen,
+                          QString *errorOut)
+{
+    if (resp.size() < minLen)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Short programmer response (sub=0x%1, len=%2)")
+                            .arg(expectedSub, 2, 16, QLatin1Char('0'))
+                            .arg(resp.size());
+        }
+        return false;
+    }
+    if (static_cast<uint8_t>(resp[0]) != ProgrammerProtocol::kVendorCmdProg ||
+        static_cast<uint8_t>(resp[1]) != expectedSub)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Unexpected programmer response header (0x%1 0x%2)")
+                            .arg(static_cast<uint8_t>(resp[0]), 2, 16, QLatin1Char('0'))
+                            .arg(static_cast<uint8_t>(resp[1]), 2, 16, QLatin1Char('0'));
+        }
+        return false;
+    }
+    const uint8_t status = static_cast<uint8_t>(resp[2]);
+    if (status != ProgrammerProtocol::Ok)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Programmer error 0x%1 (%2)")
+                            .arg(status, 2, 16, QLatin1Char('0'))
+                            .arg(ProgrammerProtocol::statusToString(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool isAborted(const std::atomic_bool *flag)
+{
+    return flag && flag->load();
+}
+
+} // namespace
+
+QString ProgrammerProtocol::statusToString(uint8_t status)
+{
+    switch (status)
+    {
+    case Ok:
+        return QStringLiteral("OK");
+    case ErrState:
+        return QStringLiteral("PROG_STATUS_ERR_STATE (Invalid bus state)");
+    case ErrParam:
+        return QStringLiteral("PROG_STATUS_ERR_PARAM (Parameter out of range)");
+    case ErrNoMem:
+        return QStringLiteral("PROG_STATUS_ERR_NO_MEM (MCU 4KB buffer alloc failed)");
+    case ErrTimeout:
+        return QStringLiteral("PROG_STATUS_ERR_TIMEOUT (Target device timeout)");
+    case ErrNack:
+        return QStringLiteral("PROG_STATUS_ERR_NACK (I2C NACK - check pull-ups/address)");
+    case ErrAbort:
+        return QStringLiteral("PROG_STATUS_ERR_ABORT (Aborted)");
+    case ErrUsb:
+        return QStringLiteral("PROG_STATUS_ERR_USB (USB stream framing error)");
+    case ErrUnsup:
+        return QStringLiteral("PROG_STATUS_ERR_UNSUP (Unsupported command)");
+    default:
+        return QStringLiteral("Unknown status");
+    }
+}
+
+uint32_t ProgrammerProtocol::updateIeeeCrc32(uint32_t runningCrc, const uint8_t *data, size_t len)
+{
+    uint32_t crc = ~runningCrc;
+    for (size_t i = 0; i < len; ++i)
+    {
+        crc ^= static_cast<uint32_t>(data[i]);
+        for (int b = 0; b < 8; ++b)
+        {
+            crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+        }
+    }
+    return ~crc;
+}
+
+uint32_t ProgrammerProtocol::calcIeeeCrc32(const uint8_t *data, size_t len)
+{
+    if (!data || len == 0U)
+    {
+        return 0U;
+    }
+    return updateIeeeCrc32(0U, data, len);
+}
+
+uint32_t ProgrammerProtocol::calcConstantByteIeeeCrc32(uint32_t totalLen, uint8_t fillByte)
+{
+    if (totalLen == 0U)
+    {
+        return 0U;
+    }
+    uint8_t chunk[4096];
+    std::memset(chunk, fillByte, sizeof(chunk));
+
+    uint32_t crc = 0U;
+    uint32_t remaining = totalLen;
+    while (remaining > 0U)
+    {
+        const uint32_t n = (remaining > sizeof(chunk)) ? static_cast<uint32_t>(sizeof(chunk))
+                                                       : remaining;
+        crc = updateIeeeCrc32(crc, chunk, n);
+        remaining -= n;
+    }
+    return crc;
+}
+
+QByteArray ProgrammerProtocol::buildSetPinReq(uint8_t pinMask, uint8_t pinVal)
+{
+    QByteArray req;
+    req.reserve(4);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubSetPin));
+    req.append(static_cast<char>(pinMask));
+    req.append(static_cast<char>(pinVal));
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildSpiXferReq(uint8_t flags, const QByteArray &txData,
+                                               uint16_t rxLen)
+{
+    QByteArray req;
+    req.reserve(7 + txData.size());
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubSpiXfer));
+    req.append(static_cast<char>(flags));
+    appendU16Le(req, static_cast<uint16_t>(txData.size()));
+    appendU16Le(req, rxLen);
+    req.append(txData);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildSpiReadStreamReq(uint8_t readOp, uint8_t addrBytes,
+                                                     uint8_t dummyBytes, uint32_t addr,
+                                                     uint32_t totalLen)
+{
+    QByteArray req;
+    req.reserve(14);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubSpiReadStream));
+    req.append(static_cast<char>(readOp));
+    req.append(static_cast<char>(addrBytes));
+    req.append(static_cast<char>(dummyBytes));
+    req.append(static_cast<char>(0x00)); // reserved [5]
+    appendU32Le(req, addr);
+    appendU32Le(req, totalLen);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildSpiWriteStreamReq(uint8_t progOp, uint8_t addrBytes,
+                                                      uint16_t pageSize, uint16_t wipTimeoutMs,
+                                                      uint32_t addr, uint32_t totalLen)
+{
+    QByteArray req;
+    req.reserve(17);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubSpiWriteStream));
+    req.append(static_cast<char>(progOp));
+    req.append(static_cast<char>(addrBytes));
+    req.append(static_cast<char>(0x00)); // reserved [4]
+    appendU16Le(req, pageSize);
+    appendU16Le(req, wipTimeoutMs);
+    appendU32Le(req, addr);
+    appendU32Le(req, totalLen);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildSpiEraseReq(uint8_t eraseOp, uint8_t addrBytes, uint32_t addr,
+                                                uint32_t timeoutMs)
+{
+    QByteArray req;
+    req.reserve(12);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubSpiErase));
+    req.append(static_cast<char>(eraseOp));
+    req.append(static_cast<char>(addrBytes));
+    appendU32Le(req, addr);
+    appendU32Le(req, timeoutMs);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildSpiCrc32Req(uint8_t readOp, uint8_t addrBytes,
+                                                uint8_t dummyBytes, uint32_t addr,
+                                                uint32_t totalLen)
+{
+    QByteArray req;
+    req.reserve(14);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubSpiCrc32));
+    req.append(static_cast<char>(readOp));
+    req.append(static_cast<char>(addrBytes));
+    req.append(static_cast<char>(dummyBytes));
+    req.append(static_cast<char>(0x00)); // reserved [5]
+    appendU32Le(req, addr);
+    appendU32Le(req, totalLen);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildI2cXferReq(uint8_t dev7b, const QByteArray &txData,
+                                               uint16_t rxLen)
+{
+    QByteArray req;
+    req.reserve(7 + txData.size());
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubI2cXfer));
+    req.append(static_cast<char>(dev7b & 0x7FU));
+    appendU16Le(req, static_cast<uint16_t>(txData.size()));
+    appendU16Le(req, rxLen);
+    req.append(txData);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildI2cReadReq(uint8_t dev7b, uint8_t addrBytes, uint8_t blkBits,
+                                               uint32_t memAddr, uint16_t len)
+{
+    QByteArray req;
+    req.reserve(12);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubI2cRead));
+    req.append(static_cast<char>(dev7b & 0x7FU));
+    req.append(static_cast<char>(addrBytes));
+    req.append(static_cast<char>(blkBits));
+    req.append(static_cast<char>(0x00)); // reserved [5]
+    appendU32Le(req, memAddr);
+    appendU16Le(req, len);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildI2cWriteReq(uint8_t dev7b, uint8_t addrBytes, uint8_t blkBits,
+                                                uint16_t pageSize, uint16_t ackTimeoutMs,
+                                                uint32_t memAddr, const QByteArray &data)
+{
+    QByteArray req;
+    req.reserve(16 + data.size());
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubI2cWrite));
+    req.append(static_cast<char>(dev7b & 0x7FU));
+    req.append(static_cast<char>(addrBytes));
+    req.append(static_cast<char>(blkBits));
+    req.append(static_cast<char>(0x00)); // reserved [5]
+    appendU16Le(req, pageSize);
+    appendU16Le(req, ackTimeoutMs);
+    appendU32Le(req, memAddr);
+    appendU16Le(req, static_cast<uint16_t>(data.size()));
+    req.append(data);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildI2cCrc32Req(uint8_t dev7b, uint8_t addrBytes, uint8_t blkBits,
+                                                uint32_t memAddr, uint32_t totalLen)
+{
+    QByteArray req;
+    req.reserve(14);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubI2cCrc32));
+    req.append(static_cast<char>(dev7b & 0x7FU));
+    req.append(static_cast<char>(addrBytes));
+    req.append(static_cast<char>(blkBits));
+    req.append(static_cast<char>(0x00)); // reserved [5]
+    appendU32Le(req, memAddr);
+    appendU32Le(req, totalLen);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildMwCmdReq(uint8_t addrBits, bool org16Bit, uint8_t op,
+                                             uint16_t data, uint16_t timeoutMs)
+{
+    QByteArray req;
+    req.reserve(10);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubMwCmd));
+    req.append(static_cast<char>(addrBits));
+    req.append(static_cast<char>(org16Bit ? 1 : 0));
+    req.append(static_cast<char>(op));
+    req.append(static_cast<char>(0x00)); // reserved [5]
+    appendU16Le(req, data);
+    appendU16Le(req, timeoutMs);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildMwReadReq(uint8_t addrBits, bool org16Bit, uint16_t startAddr,
+                                              uint16_t count)
+{
+    QByteArray req;
+    req.reserve(8);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubMwRead));
+    req.append(static_cast<char>(addrBits));
+    req.append(static_cast<char>(org16Bit ? 1 : 0));
+    appendU16Le(req, startAddr);
+    appendU16Le(req, count);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildMwWriteReq(uint8_t addrBits, bool org16Bit, uint16_t startAddr,
+                                               uint16_t count, uint16_t timeoutMs,
+                                               const QByteArray &data)
+{
+    QByteArray req;
+    req.reserve(10 + data.size());
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubMwWrite));
+    req.append(static_cast<char>(addrBits));
+    req.append(static_cast<char>(org16Bit ? 1 : 0));
+    appendU16Le(req, startAddr);
+    appendU16Le(req, count);
+    appendU16Le(req, timeoutMs);
+    req.append(data);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildMwEraseReq(uint8_t addrBits, uint16_t addr, uint16_t timeoutMs)
+{
+    QByteArray req;
+    req.reserve(8);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubMwErase));
+    req.append(static_cast<char>(addrBits));
+    req.append(static_cast<char>(0x00)); // reserved [3]
+    appendU16Le(req, addr);
+    appendU16Le(req, timeoutMs);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildMwCrc32Req(uint8_t addrBits, bool org16Bit, uint16_t startAddr,
+                                               uint16_t count)
+{
+    QByteArray req;
+    req.reserve(8);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubMwCrc32));
+    req.append(static_cast<char>(addrBits));
+    req.append(static_cast<char>(org16Bit ? 1 : 0));
+    appendU16Le(req, startAddr);
+    appendU16Le(req, count);
+    return req;
+}
+
+bool ProgrammerProtocol::sendAbort(UsbBulkTransport &transport)
+{
+    const QByteArray req(1, static_cast<char>(kCmdTransferAbort));
+    return transport.bulkWrite(req, 300, nullptr, nullptr);
+}
+
+bool ProgrammerProtocol::setPin(UsbBulkTransport &transport, uint8_t pinMask, uint8_t pinVal,
+                                QString *errorOut)
+{
+    QByteArray resp;
+    if (!transport.transferPacket(buildSetPinReq(pinMask, pinVal), resp, 1500, errorOut))
+    {
+        return false;
+    }
+    return checkProgReplyHeader(resp, SubSetPin, 3, errorOut);
+}
+
+bool ProgrammerProtocol::spiXfer(UsbBulkTransport &transport, bool keepCs, const QByteArray &txData,
+                                 uint16_t rxLen, QByteArray &rxOut, QString *errorOut)
+{
+    QByteArray resp;
+    const uint8_t flags = keepCs ? 0x01U : 0x00U;
+    if (!transport.transferPacket(buildSpiXferReq(flags, txData, rxLen), resp, 2000, errorOut))
+    {
+        return false;
+    }
+    if (!checkProgReplyHeader(resp, SubSpiXfer, 5, errorOut))
+    {
+        return false;
+    }
+    const uint16_t actualLen = readU16Le(resp, 3);
+    if (resp.size() < 5 + actualLen)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Truncated SPI_XFER payload");
+        }
+        return false;
+    }
+    rxOut = resp.mid(5, actualLen);
+    return true;
+}
+
+bool ProgrammerProtocol::spiReadJedecId(UsbBulkTransport &transport, uint32_t &jedecIdOut,
+                                        QString *errorOut)
+{
+    QByteArray rx;
+    if (!spiXfer(transport, false, QByteArray(1, static_cast<char>(0x9F)), 3, rx, errorOut))
+    {
+        return false;
+    }
+    if (rx.size() < 3)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Short JEDEC ID response");
+        }
+        return false;
+    }
+    jedecIdOut = (static_cast<uint32_t>(static_cast<uint8_t>(rx[0])) << 16) |
+                 (static_cast<uint32_t>(static_cast<uint8_t>(rx[1])) << 8) |
+                 static_cast<uint32_t>(static_cast<uint8_t>(rx[2]));
+    return true;
+}
+
+namespace
+{
+int findBfptHeaderOffset(const QByteArray &headerBlock)
+{
+    if (headerBlock.size() < 16)
+    {
+        return -1;
+    }
+    const int nphCount = qMin<int>(16, static_cast<uint8_t>(headerBlock[6]) + 1);
+    int fallbackOff = -1;
+    for (int i = 0; i < nphCount; ++i)
+    {
+        const int off = 8 + i * 8;
+        if (off + 8 > headerBlock.size())
+        {
+            break;
+        }
+        const uint8_t idLsb = static_cast<uint8_t>(headerBlock[off]);
+        const uint8_t idMsb = static_cast<uint8_t>(headerBlock[off + 7]);
+        if (idLsb == 0x00U && idMsb == 0xFFU)
+        {
+            return off;
+        }
+        if (fallbackOff < 0 && idLsb == 0x00U)
+        {
+            fallbackOff = off;
+        }
+    }
+    return fallbackOff;
+}
+} // namespace
+
+bool ProgrammerProtocol::parseSfdpTables(const QByteArray &headerAndParamHeaders,
+                                         const QByteArray &bfptData,
+                                         SfdpInfo &outInfo,
+                                         QString *errorOut)
+{
+    outInfo = SfdpInfo{};
+    auto fail = [errorOut](const QString &msg) -> bool {
+        if (errorOut)
+        {
+            *errorOut = msg;
+        }
+        return false;
+    };
+
+    if (headerAndParamHeaders.size() < 16)
+    {
+        return fail(QStringLiteral("SFDP header too short"));
+    }
+    if (headerAndParamHeaders[0] != 'S' || headerAndParamHeaders[1] != 'F' ||
+        headerAndParamHeaders[2] != 'D' || headerAndParamHeaders[3] != 'P')
+    {
+        return fail(QStringLiteral("Missing SFDP magic signature"));
+    }
+
+    outInfo.minorRev = static_cast<uint8_t>(headerAndParamHeaders[4]);
+    outInfo.majorRev = static_cast<uint8_t>(headerAndParamHeaders[5]);
+
+    const int bfptHdrOffset = findBfptHeaderOffset(headerAndParamHeaders);
+    if (bfptHdrOffset < 0)
+    {
+        return fail(QStringLiteral("JESD216 Basic Flash Parameter Table header not found"));
+    }
+
+    if (bfptData.size() < 36)
+    {
+        return fail(QStringLiteral("JESD216 BFPT payload too short"));
+    }
+
+    const uint32_t dw0 = readU32Le(bfptData, 0);
+    const uint32_t dw1 = readU32Le(bfptData, 4);
+
+    uint64_t capBytes = 0ULL;
+    if ((dw1 & 0x80000000U) == 0U)
+    {
+        capBytes = (static_cast<uint64_t>(dw1) + 1ULL) / 8ULL;
+    }
+    else
+    {
+        const uint32_t exp = dw1 & 0x7FFFFFFFU;
+        if (exp < 10U || exp > 31U)
+        {
+            return fail(QStringLiteral("Invalid SFDP exponential density"));
+        }
+        capBytes = 1ULL << (exp - 3U);
+    }
+
+    if (capBytes < 1024ULL || capBytes > 256ULL * 1024ULL * 1024ULL)
+    {
+        return fail(QStringLiteral("SFDP capacity out of supported range"));
+    }
+
+    outInfo.capacityBytes = static_cast<uint32_t>(capBytes);
+    const uint32_t addrMode = (dw0 >> 17) & 0x03U;
+    outInfo.fourByteMode = (addrMode == 0x02U) || (capBytes > 16ULL * 1024ULL * 1024ULL);
+    outInfo.addrBytes = outInfo.fourByteMode ? 4U : 3U;
+
+    uint32_t minEraseSz = 0xFFFFFFFFU;
+    uint8_t minEraseOp = 0U;
+    uint32_t blkEraseSz = 0U;
+    uint8_t blkEraseOp = 0U;
+    uint32_t maxEraseSz = 0U;
+    uint8_t maxEraseOp = 0U;
+
+    for (int idx = 0; idx < 4; ++idx)
+    {
+        const int off = 28 + idx * 2;
+        const uint8_t sizeExp = static_cast<uint8_t>(bfptData[off]);
+        const uint8_t opcode = static_cast<uint8_t>(bfptData[off + 1]);
+        if (sizeExp >= 8U && sizeExp <= 24U && opcode != 0x00U && opcode != 0xFFU)
+        {
+            const uint32_t sz = 1U << sizeExp;
+            if (sz < minEraseSz)
+            {
+                minEraseSz = sz;
+                minEraseOp = opcode;
+            }
+            if (sz <= 65536U && sz > blkEraseSz)
+            {
+                blkEraseSz = sz;
+                blkEraseOp = opcode;
+            }
+            if (sz > maxEraseSz)
+            {
+                maxEraseSz = sz;
+                maxEraseOp = opcode;
+            }
+        }
+    }
+
+    if (minEraseOp != 0U)
+    {
+        outInfo.sectorSize = minEraseSz;
+        outInfo.sectorEraseOp = minEraseOp;
+    }
+    else if ((dw0 & 0x03U) == 0x01U)
+    {
+        outInfo.sectorSize = 4096U;
+        outInfo.sectorEraseOp = static_cast<uint8_t>((dw0 >> 8) & 0xFFU);
+    }
+
+    if (blkEraseOp != 0U)
+    {
+        outInfo.blockSize = blkEraseSz;
+        outInfo.blockEraseOp = blkEraseOp;
+    }
+    else if (maxEraseOp != 0U)
+    {
+        outInfo.blockSize = maxEraseSz;
+        outInfo.blockEraseOp = maxEraseOp;
+    }
+
+    if (bfptData.size() >= 44)
+    {
+        const uint32_t dw10 = readU32Le(bfptData, 40);
+        const uint32_t pageExp = (dw10 >> 4) & 0x0FU;
+        if (pageExp >= 4U && pageExp <= 12U)
+        {
+            outInfo.pageSize = static_cast<uint16_t>(1U << pageExp);
+        }
+    }
+
+    outInfo.valid = true;
+    return true;
+}
+
+bool ProgrammerProtocol::spiReadSfdp(UsbBulkTransport &transport, SfdpInfo &outInfo, QString *errorOut)
+{
+    outInfo = SfdpInfo{};
+
+    auto readSfdpRange = [&transport](uint32_t addr, uint32_t len, QByteArray &out,
+                                      QString *err) -> bool {
+        out.clear();
+        out.reserve(static_cast<int>(len));
+        uint32_t done = 0U;
+        while (done < len)
+        {
+            const uint16_t chunk = static_cast<uint16_t>(qMin<uint32_t>(32U, len - done));
+            const uint32_t curAddr = addr + done;
+            QByteArray tx(5, '\0');
+            tx[0] = static_cast<char>(0x5AU);
+            tx[1] = static_cast<char>((curAddr >> 16) & 0xFFU);
+            tx[2] = static_cast<char>((curAddr >> 8) & 0xFFU);
+            tx[3] = static_cast<char>(curAddr & 0xFFU);
+            tx[4] = static_cast<char>(0x00U); // 8 dummy clocks per JESD216
+
+            QByteArray rx;
+            if (!spiXfer(transport, false, tx, chunk, rx, err))
+            {
+                return false;
+            }
+            if (rx.size() < chunk)
+            {
+                if (err)
+                {
+                    *err = QStringLiteral("Short SFDP read response");
+                }
+                return false;
+            }
+            out.append(rx.constData(), chunk);
+            done += chunk;
+        }
+        return true;
+    };
+
+    QByteArray sfdpHeader;
+    if (!readSfdpRange(0x000000U, 8U, sfdpHeader, errorOut))
+    {
+        return false;
+    }
+    if (sfdpHeader.size() < 8 || sfdpHeader[0] != 'S' || sfdpHeader[1] != 'F' ||
+        sfdpHeader[2] != 'D' || sfdpHeader[3] != 'P')
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Device does not contain a valid SFDP table");
+        }
+        return false;
+    }
+
+    const int nphCount = qMin<int>(16, static_cast<uint8_t>(sfdpHeader[6]) + 1);
+    QByteArray paramHeaders;
+    if (!readSfdpRange(0x000008U, static_cast<uint32_t>(nphCount * 8), paramHeaders, errorOut))
+    {
+        return false;
+    }
+
+    const QByteArray headerBlock = sfdpHeader + paramHeaders;
+    const int bfptOff = findBfptHeaderOffset(headerBlock);
+    if (bfptOff < 0)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("JESD216 BFPT parameter header not found");
+        }
+        return false;
+    }
+
+    const uint32_t bfptDwords = qBound<uint32_t>(9U, static_cast<uint8_t>(headerBlock[bfptOff + 3]), 24U);
+    const uint32_t bfptPtr = static_cast<uint32_t>(static_cast<uint8_t>(headerBlock[bfptOff + 4])) |
+                             (static_cast<uint32_t>(static_cast<uint8_t>(headerBlock[bfptOff + 5])) << 8) |
+                             (static_cast<uint32_t>(static_cast<uint8_t>(headerBlock[bfptOff + 6])) << 16);
+
+    QByteArray bfptData;
+    if (!readSfdpRange(bfptPtr, bfptDwords * 4U, bfptData, errorOut))
+    {
+        return false;
+    }
+
+    return parseSfdpTables(headerBlock, bfptData, outInfo, errorOut);
+}
+
+bool ProgrammerProtocol::spiEnter4ByteMode(UsbBulkTransport &transport, bool enter,
+                                           QString *errorOut)
+{
+    const uint8_t op = enter ? 0xB7U : 0xE9U;
+    QByteArray rx;
+    return spiXfer(transport, false, QByteArray(1, static_cast<char>(op)), 0, rx, errorOut);
+}
+
+bool ProgrammerProtocol::spiReadStream(UsbBulkTransport &transport, uint8_t readOp,
+                                       uint8_t addrBytes, uint8_t dummyBytes, uint32_t addr,
+                                       uint32_t totalLen, QByteArray &dataOut,
+                                       uint32_t *deviceCrcOut, const ProgressCb &progress,
+                                       const std::atomic_bool *abortFlag, QString *errorOut)
+{
+    if (totalLen == 0U)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("totalLen must be > 0");
+        }
+        return false;
+    }
+
+    const QByteArray req = buildSpiReadStreamReq(readOp, addrBytes, dummyBytes, addr, totalLen);
+    if (!transport.bulkWrite(req, 2000, nullptr, errorOut))
+    {
+        return false;
+    }
+
+    const uint16_t mps = qMax<uint16_t>(64U, transport.maxPacketSize());
+    QByteArray readyPkt;
+    if (!transport.bulkRead(readyPkt, qMax<int>(mps, 512), 4000, errorOut))
+    {
+        return false;
+    }
+
+    if (readyPkt.size() == 11 &&
+        static_cast<uint8_t>(readyPkt[0]) == kVendorCmdProg &&
+        static_cast<uint8_t>(readyPkt[1]) == SubSpiReadStream &&
+        static_cast<uint8_t>(readyPkt[2]) != Ok)
+    {
+        checkProgReplyHeader(readyPkt, SubSpiReadStream, 11, errorOut);
+        return false;
+    }
+
+    if (!checkProgReplyHeader(readyPkt, SubSpiReadStream, 5, errorOut))
+    {
+        return false;
+    }
+    const uint16_t chunkSize = qMax<uint16_t>(mps, readU16Le(readyPkt, 3));
+    if (readyPkt.size() == mps)
+    {
+        QByteArray zlp;
+        (void)transport.bulkRead(zlp, mps, 100, nullptr);
+    }
+
+    dataOut.clear();
+    dataOut.reserve(static_cast<qsizetype>(totalLen));
+    const uint32_t readBlockCap = qMax<uint32_t>(chunkSize, 2048U);
+
+    while (static_cast<uint32_t>(dataOut.size()) < totalLen)
+    {
+        if (isAborted(abortFlag))
+        {
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("SPI read cancelled by user");
+            }
+            return false;
+        }
+        const uint32_t remaining = totalLen - static_cast<uint32_t>(dataOut.size());
+        const uint32_t want = qMin(remaining, readBlockCap);
+        // Submit at least mps to avoid USB overflow while reading full blocks cleanly
+        const int askLen = static_cast<int>(((want + mps - 1U) / mps) * mps);
+        QByteArray chunk;
+        if (!transport.bulkRead(chunk, askLen, 6000, errorOut))
+        {
+            return false;
+        }
+        if (chunk.isEmpty())
+        {
+            continue;
+        }
+        const int take = qMin(chunk.size(), static_cast<int>(remaining));
+        dataOut.append(chunk.constData(), take);
+        if (progress)
+        {
+            progress(static_cast<uint32_t>(dataOut.size()), totalLen);
+        }
+    }
+
+    // Consume trailing ZLP if totalLen is an exact multiple of mps
+    QByteArray endPkt;
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        if (!transport.bulkRead(endPkt, qMax<int>(mps, 512), 4000, errorOut))
+        {
+            return false;
+        }
+        if (!endPkt.isEmpty())
+        {
+            break;
+        }
+    }
+    if (!checkProgReplyHeader(endPkt, SubSpiReadStream, 11, errorOut))
+    {
+        return false;
+    }
+    const uint32_t bytesDone = readU32Le(endPkt, 3);
+    const uint32_t devCrc = readU32Le(endPkt, 7);
+    if (deviceCrcOut)
+    {
+        *deviceCrcOut = devCrc;
+    }
+    if (bytesDone != totalLen)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("SPI read byte count mismatch (%1 vs %2)")
+                            .arg(bytesDone)
+                            .arg(totalLen);
+        }
+        return false;
+    }
+    const uint32_t hostCrc =
+        calcIeeeCrc32(reinterpret_cast<const uint8_t *>(dataOut.constData()),
+                      static_cast<size_t>(dataOut.size()));
+    if (hostCrc != devCrc)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("SPI USB stream CRC32 mismatch (host 0x%1 vs dev 0x%2)")
+                            .arg(hostCrc, 8, 16, QLatin1Char('0'))
+                            .arg(devCrc, 8, 16, QLatin1Char('0'));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ProgrammerProtocol::spiWriteStream(UsbBulkTransport &transport, uint8_t progOp,
+                                        uint8_t addrBytes, uint16_t pageSize,
+                                        uint16_t wipTimeoutMs, uint32_t addr,
+                                        const QByteArray &data, uint32_t *deviceCrcOut,
+                                        const ProgressCb &progress,
+                                        const std::atomic_bool *abortFlag, QString *errorOut)
+{
+    if (data.isEmpty())
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Write payload is empty");
+        }
+        return false;
+    }
+
+    const uint32_t totalLen = static_cast<uint32_t>(data.size());
+    const QByteArray req =
+        buildSpiWriteStreamReq(progOp, addrBytes, pageSize, wipTimeoutMs, addr, totalLen);
+    if (!transport.bulkWrite(req, 2000, nullptr, errorOut))
+    {
+        return false;
+    }
+
+    const uint16_t mps = qMax<uint16_t>(64U, transport.maxPacketSize());
+    QByteArray readyPkt;
+    if (!transport.bulkRead(readyPkt, qMax<int>(mps, 512), 4000, errorOut))
+    {
+        return false;
+    }
+
+    if (readyPkt.size() == 11 &&
+        static_cast<uint8_t>(readyPkt[0]) == kVendorCmdProg &&
+        static_cast<uint8_t>(readyPkt[1]) == SubSpiWriteStream &&
+        static_cast<uint8_t>(readyPkt[2]) != Ok)
+    {
+        checkProgReplyHeader(readyPkt, SubSpiWriteStream, 11, errorOut);
+        return false;
+    }
+
+    if (!checkProgReplyHeader(readyPkt, SubSpiWriteStream, 5, errorOut))
+    {
+        return false;
+    }
+    const uint16_t chunkSize = qMax<uint16_t>(64U, readU16Le(readyPkt, 3));
+
+    // Strictly submit min(remaining, chunkSize) per Bulk-OUT without extra ZLP between chunks
+    uint32_t sent = 0U;
+    while (sent < totalLen)
+    {
+        if (isAborted(abortFlag))
+        {
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("SPI write aborted");
+            }
+            return false;
+        }
+        const uint32_t n = qMin<uint32_t>(totalLen - sent, chunkSize);
+        const QByteArray slice =
+            QByteArray::fromRawData(data.constData() + sent, static_cast<qsizetype>(n));
+        if (!transport.bulkWrite(slice, 10000, nullptr, errorOut))
+        {
+            return false;
+        }
+        sent += n;
+        if (progress)
+        {
+            progress(sent, totalLen);
+        }
+    }
+
+    QByteArray endPkt;
+    if (!transport.bulkRead(endPkt, qMax<int>(mps, 512), 10000, errorOut))
+    {
+        return false;
+    }
+    if (!checkProgReplyHeader(endPkt, SubSpiWriteStream, 11, errorOut))
+    {
+        return false;
+    }
+
+    const uint32_t bytesDone = readU32Le(endPkt, 3);
+    const uint32_t devCrc = readU32Le(endPkt, 7);
+    if (deviceCrcOut)
+    {
+        *deviceCrcOut = devCrc;
+    }
+    if (bytesDone != totalLen)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("SPI write byte count mismatch (%1 vs %2)")
+                            .arg(bytesDone)
+                            .arg(totalLen);
+        }
+        return false;
+    }
+    const uint32_t hostCrc =
+        calcIeeeCrc32(reinterpret_cast<const uint8_t *>(data.constData()),
+                      static_cast<size_t>(data.size()));
+    if (hostCrc != devCrc)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("SPI write USB CRC32 mismatch");
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ProgrammerProtocol::spiErase(UsbBulkTransport &transport, uint8_t eraseOp, uint8_t addrBytes,
+                                  uint32_t addr, uint32_t timeoutMs, QString *errorOut)
+{
+    const QByteArray req = buildSpiEraseReq(eraseOp, addrBytes, addr, timeoutMs);
+    QByteArray resp;
+    const int usbTimeout = static_cast<int>(qMax<uint32_t>(timeoutMs, 5000U) + 3000U);
+    if (!transport.transferPacket(req, resp, usbTimeout, errorOut))
+    {
+        return false;
+    }
+    return checkProgReplyHeader(resp, SubSpiErase, 3, errorOut);
+}
+
+bool ProgrammerProtocol::spiCrc32(UsbBulkTransport &transport, uint8_t readOp, uint8_t addrBytes,
+                                  uint8_t dummyBytes, uint32_t addr, uint32_t totalLen,
+                                  uint32_t &crcOut, QString *errorOut)
+{
+    const QByteArray req = buildSpiCrc32Req(readOp, addrBytes, dummyBytes, addr, totalLen);
+    QByteArray resp;
+    if (!transport.transferPacket(req, resp, 60000, errorOut))
+    {
+        return false;
+    }
+    if (!checkProgReplyHeader(resp, SubSpiCrc32, 7, errorOut))
+    {
+        return false;
+    }
+    crcOut = readU32Le(resp, 3);
+    return true;
+}
+
+bool ProgrammerProtocol::i2cProbe(UsbBulkTransport &transport, uint8_t dev7b, bool &ackedOut,
+                                  QString *errorOut)
+{
+    QByteArray resp;
+    if (!transport.transferPacket(buildI2cXferReq(dev7b, QByteArray(), 0), resp, 1500, errorOut))
+    {
+        return false;
+    }
+    if (resp.size() < 3 || static_cast<uint8_t>(resp[0]) != kVendorCmdProg ||
+        static_cast<uint8_t>(resp[1]) != SubI2cXfer)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Invalid I2C probe response");
+        }
+        return false;
+    }
+    const uint8_t st = static_cast<uint8_t>(resp[2]);
+    if (st == Ok)
+    {
+        ackedOut = true;
+        return true;
+    }
+    if (st == ErrNack)
+    {
+        ackedOut = false;
+        return true;
+    }
+    if (errorOut)
+    {
+        *errorOut = statusToString(st);
+    }
+    return false;
+}
+
+bool ProgrammerProtocol::i2cReadRange(UsbBulkTransport &transport, uint8_t dev7b, uint8_t addrBytes,
+                                      uint8_t blkBits, uint32_t memAddr, uint32_t totalLen,
+                                      QByteArray &dataOut, const ProgressCb &progress,
+                                      const std::atomic_bool *abortFlag, QString *errorOut)
+{
+    dataOut.clear();
+    dataOut.reserve(static_cast<qsizetype>(totalLen));
+    uint32_t done = 0U;
+    while (done < totalLen)
+    {
+        if (isAborted(abortFlag))
+        {
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("I2C read aborted");
+            }
+            return false;
+        }
+        const uint16_t chunkLen = static_cast<uint16_t>(qMin<uint32_t>(496U, totalLen - done));
+        QByteArray resp;
+        if (!transport.transferPacket(
+                buildI2cReadReq(dev7b, addrBytes, blkBits, memAddr + done, chunkLen), resp, 3000,
+                errorOut))
+        {
+            return false;
+        }
+        if (!checkProgReplyHeader(resp, SubI2cRead, 5, errorOut))
+        {
+            return false;
+        }
+        const uint16_t actual = readU16Le(resp, 3);
+        if (resp.size() < 5 + actual)
+        {
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("Truncated I2C_READ payload");
+            }
+            return false;
+        }
+        dataOut.append(resp.constData() + 5, actual);
+        done += actual;
+        if (progress)
+        {
+            progress(done, totalLen);
+        }
+    }
+    return true;
+}
+
+bool ProgrammerProtocol::i2cWriteRange(UsbBulkTransport &transport, uint8_t dev7b,
+                                       uint8_t addrBytes, uint8_t blkBits, uint16_t pageSize,
+                                       uint16_t ackTimeoutMs, uint32_t memAddr,
+                                       const QByteArray &data, const ProgressCb &progress,
+                                       const std::atomic_bool *abortFlag, QString *errorOut)
+{
+    const uint32_t totalLen = static_cast<uint32_t>(data.size());
+    uint32_t done = 0U;
+    while (done < totalLen)
+    {
+        if (isAborted(abortFlag))
+        {
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("I2C write aborted");
+            }
+            return false;
+        }
+        const uint32_t chunkLen = qMin<uint32_t>(480U, totalLen - done);
+        const QByteArray slice =
+            QByteArray::fromRawData(data.constData() + done, static_cast<qsizetype>(chunkLen));
+        QByteArray resp;
+        if (!transport.transferPacket(
+                buildI2cWriteReq(dev7b, addrBytes, blkBits, pageSize, ackTimeoutMs,
+                                 memAddr + done, slice),
+                resp, 10000, errorOut))
+        {
+            return false;
+        }
+        if (!checkProgReplyHeader(resp, SubI2cWrite, 5, errorOut))
+        {
+            return false;
+        }
+        done += chunkLen;
+        if (progress)
+        {
+            progress(done, totalLen);
+        }
+    }
+    return true;
+}
+
+bool ProgrammerProtocol::i2cCrc32(UsbBulkTransport &transport, uint8_t dev7b, uint8_t addrBytes,
+                                  uint8_t blkBits, uint32_t memAddr, uint32_t totalLen,
+                                  uint32_t &crcOut, QString *errorOut)
+{
+    QByteArray resp;
+    if (!transport.transferPacket(buildI2cCrc32Req(dev7b, addrBytes, blkBits, memAddr, totalLen),
+                                  resp, 30000, errorOut))
+    {
+        return false;
+    }
+    if (!checkProgReplyHeader(resp, SubI2cCrc32, 7, errorOut))
+    {
+        return false;
+    }
+    crcOut = readU32Le(resp, 3);
+    return true;
+}
+
+bool ProgrammerProtocol::mwCmd(UsbBulkTransport &transport, uint8_t addrBits, bool org16Bit,
+                               MwOp op, uint16_t data, uint16_t timeoutMs, QString *errorOut)
+{
+    QByteArray resp;
+    if (!transport.transferPacket(
+            buildMwCmdReq(addrBits, org16Bit, static_cast<uint8_t>(op), data, timeoutMs), resp,
+            3000, errorOut))
+    {
+        return false;
+    }
+    return checkProgReplyHeader(resp, SubMwCmd, 3, errorOut);
+}
+
+bool ProgrammerProtocol::mwReadRange(UsbBulkTransport &transport, uint8_t addrBits, bool org16Bit,
+                                     uint32_t totalBytes, QByteArray &dataOut,
+                                     const ProgressCb &progress,
+                                     const std::atomic_bool *abortFlag, QString *errorOut)
+{
+    const uint32_t unitBytes = org16Bit ? 2U : 1U;
+    const uint32_t totalUnits = totalBytes / unitBytes;
+    const uint32_t maxUnitsPerReq = 496U / unitBytes;
+
+    dataOut.clear();
+    dataOut.reserve(static_cast<qsizetype>(totalBytes));
+    uint32_t unitsDone = 0U;
+    while (unitsDone < totalUnits)
+    {
+        if (isAborted(abortFlag))
+        {
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("Microwire read aborted");
+            }
+            return false;
+        }
+        const uint16_t count =
+            static_cast<uint16_t>(qMin<uint32_t>(maxUnitsPerReq, totalUnits - unitsDone));
+        QByteArray resp;
+        if (!transport.transferPacket(
+                buildMwReadReq(addrBits, org16Bit, static_cast<uint16_t>(unitsDone), count), resp,
+                3000, errorOut))
+        {
+            return false;
+        }
+        if (!checkProgReplyHeader(resp, SubMwRead, 5, errorOut))
+        {
+            return false;
+        }
+        const uint16_t byteLen = readU16Le(resp, 3);
+        if (resp.size() < 5 + byteLen)
+        {
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("Truncated MW_READ payload");
+            }
+            return false;
+        }
+        dataOut.append(resp.constData() + 5, byteLen);
+        unitsDone += count;
+        if (progress)
+        {
+            progress(unitsDone * unitBytes, totalBytes);
+        }
+    }
+    return true;
+}
+
+bool ProgrammerProtocol::mwWriteRange(UsbBulkTransport &transport, uint8_t addrBits, bool org16Bit,
+                                      uint16_t timeoutMs, const QByteArray &data,
+                                      const ProgressCb &progress,
+                                      const std::atomic_bool *abortFlag, QString *errorOut)
+{
+    if (!mwCmd(transport, addrBits, org16Bit, MwEwen, 0, timeoutMs, errorOut))
+    {
+        return false;
+    }
+
+    const uint32_t unitBytes = org16Bit ? 2U : 1U;
+    const uint32_t totalBytes = static_cast<uint32_t>(data.size());
+    const uint32_t totalUnits = totalBytes / unitBytes;
+    const uint32_t maxUnitsPerReq = 480U / unitBytes;
+
+    uint32_t unitsDone = 0U;
+    while (unitsDone < totalUnits)
+    {
+        if (isAborted(abortFlag))
+        {
+            (void)mwCmd(transport, addrBits, org16Bit, MwEwds, 0, timeoutMs, nullptr);
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("Microwire write aborted");
+            }
+            return false;
+        }
+        const uint16_t count =
+            static_cast<uint16_t>(qMin<uint32_t>(maxUnitsPerReq, totalUnits - unitsDone));
+        const uint32_t byteOff = unitsDone * unitBytes;
+        const uint32_t byteLen = static_cast<uint32_t>(count) * unitBytes;
+        const QByteArray slice =
+            QByteArray::fromRawData(data.constData() + byteOff, static_cast<qsizetype>(byteLen));
+
+        QByteArray resp;
+        if (!transport.transferPacket(
+                buildMwWriteReq(addrBits, org16Bit, static_cast<uint16_t>(unitsDone), count,
+                                timeoutMs, slice),
+                resp, 15000, errorOut))
+        {
+            (void)mwCmd(transport, addrBits, org16Bit, MwEwds, 0, timeoutMs, nullptr);
+            return false;
+        }
+        if (!checkProgReplyHeader(resp, SubMwWrite, 5, errorOut))
+        {
+            (void)mwCmd(transport, addrBits, org16Bit, MwEwds, 0, timeoutMs, nullptr);
+            return false;
+        }
+        unitsDone += count;
+        if (progress)
+        {
+            progress(unitsDone * unitBytes, totalBytes);
+        }
+    }
+
+    return mwCmd(transport, addrBits, org16Bit, MwEwds, 0, timeoutMs, errorOut);
+}
+
+bool ProgrammerProtocol::mwEraseAll(UsbBulkTransport &transport, uint8_t addrBits, bool org16Bit,
+                                    uint16_t timeoutMs, QString *errorOut)
+{
+    if (!mwCmd(transport, addrBits, org16Bit, MwEwen, 0, timeoutMs, errorOut))
+    {
+        return false;
+    }
+    const bool ok = mwCmd(transport, addrBits, org16Bit, MwEral, 0, timeoutMs, errorOut);
+    (void)mwCmd(transport, addrBits, org16Bit, MwEwds, 0, timeoutMs, nullptr);
+    return ok;
+}
+
+bool ProgrammerProtocol::mwCrc32(UsbBulkTransport &transport, uint8_t addrBits, bool org16Bit,
+                                 uint16_t startAddr, uint16_t count, uint32_t &crcOut,
+                                 QString *errorOut)
+{
+    QByteArray resp;
+    if (!transport.transferPacket(buildMwCrc32Req(addrBits, org16Bit, startAddr, count), resp,
+                                  15000, errorOut))
+    {
+        return false;
+    }
+    if (!checkProgReplyHeader(resp, SubMwCrc32, 7, errorOut))
+    {
+        return false;
+    }
+    crcOut = readU32Le(resp, 3);
+    return true;
+}
+
+} // namespace CherryLink

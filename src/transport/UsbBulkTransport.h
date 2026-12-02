@@ -1,0 +1,65 @@
+#pragma once
+
+#include "transport/UsbDeviceInfo.h"
+
+#include <QByteArray>
+#include <QString>
+#include <QVector>
+#include <cstdint>
+
+struct libusb_context;
+struct libusb_device;
+struct libusb_device_handle;
+
+namespace CherryLink
+{
+
+/**
+ * @brief 基于 libusb-1.0 的 CMSIS-DAP v2 / Bootloader Bulk 通信通道
+ *        所有方法均设计为在 DeviceManager 专属工作线程中串行调用
+ */
+class UsbBulkTransport final
+{
+public:
+    UsbBulkTransport();
+    ~UsbBulkTransport();
+
+    UsbBulkTransport(const UsbBulkTransport &) = delete;
+    UsbBulkTransport &operator=(const UsbBulkTransport &) = delete;
+
+    bool isInitialized() const { return m_ctx != nullptr; }
+    bool isOpen() const { return m_handle != nullptr; }
+
+    QVector<UsbDeviceInfo> enumerateDevices();
+    bool isDeviceStillPresent(const UsbDeviceInfo &info) const;
+
+    bool open(const UsbDeviceInfo &target, QString *errorOut = nullptr, int *libusbErrOut = nullptr);
+    void close();
+
+    const UsbDeviceInfo &openedDeviceInfo() const { return m_openedInfo; }
+    uint16_t maxPacketSize() const { return m_openedInfo.maxPacketSize; }
+
+    bool bulkWrite(const QByteArray &data, int timeoutMs, int *transferredOut = nullptr, QString *errorOut = nullptr);
+    bool bulkRead(QByteArray &outData, int maxLen, int timeoutMs, QString *errorOut = nullptr);
+
+    /**
+     * @brief 标准 CMSIS-DAP / Bootloader 一问一答报文收发（自动吸收满包 ZLP）
+     */
+    bool transferPacket(const QByteArray &request,
+                        QByteArray &response,
+                        int timeoutMs = 1500,
+                        QString *errorOut = nullptr);
+
+    static QString errorString(int libusbErr);
+
+private:
+    bool inspectDevice(libusb_device *dev, UsbDeviceInfo &outInfo) const;
+    static bool matchesDevice(libusb_device *dev, const UsbDeviceInfo &target);
+
+    libusb_context *m_ctx = nullptr;
+    libusb_device_handle *m_handle = nullptr;
+    UsbDeviceInfo m_openedInfo;
+    bool m_interfaceClaimed = false;
+};
+
+} // namespace CherryLink

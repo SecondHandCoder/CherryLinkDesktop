@@ -1,0 +1,30 @@
+<RCC>
+  <qresource prefix="/">
+    <file>icons/app-logo.svg</file>
+    <file>icons/nav-dap.svg</file>
+    <file>icons/nav-flash.svg</file>
+    <file>icons/nav-upgrade.svg</file>
+    <file>icons/nav-settings.svg</file>
+    <file>icons/terminal.svg</file>
+    <file>icons/theme-light.svg</file>
+    <file>icons/theme-dark.svg</file>
+    <file>icons/language.svg</file>
+    <file>icons/usb.svg</file>
+    <file>icons/win-minimize.svg</file>
+    <file>icons/win-maximize.svg</file>
+    <file>icons/win-restore.svg</file>
+    <file>icons/win-close.svg</file>
+    <file>icons/chevron-down.svg</file>
+    <file>icons/chevron-up.svg</file>
+    <file>icons/dock-bottom.svg</file>
+    <file>icons/dock-right.svg</file>
+    <file>icons/popout.svg</file>
+    <file>icons/dock-in.svg</file>
+    <file>icons/spin-up-light.svg</file>
+    <file>icons/spin-down-light.svg</file>
+    <file>icons/spin-up-dark.svg</file>
+    <file>icons/spin-down-dark.svg</file>
+    <file>themes/light.qss</file>
+    <file>themes/dark.qss</file>
+  </qresource>
+</RCC>

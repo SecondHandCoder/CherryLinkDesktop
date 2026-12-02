@@ -1,0 +1,11 @@
+# CherryLink CMSIS-DAP v2 (WinUSB Bulk) & Bootloader & USB-CDC udev rules
+# Install:
+#   sudo cp 99-cherrylink.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# CherryLink CMSIS-DAP v2 App (bcdDevice=0x0100) & Bootloader (bcdDevice=0x0101)
+SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="0204", MODE="0666", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb_device", ATTR{idVendor}=="1a86", ATTR{idProduct}=="0204", MODE="0666", GROUP="plugdev", TAG+="uaccess"
+
+# CherryLink USB-CDC Virtual Serial Port
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="0204", MODE="0666", GROUP="dialout", TAG+="uaccess"
