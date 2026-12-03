@@ -1342,15 +1342,27 @@ DeviceManager &DeviceManager::instance()
     return inst;
 }
 
-DeviceManager::DeviceManager(QObject *parent)
-    : QObject(parent)
+void DeviceManager::registerMetaTypes()
 {
+    qRegisterMetaType<DeviceState>("CherryLink::DeviceState");
+    qRegisterMetaType<DeviceState>("DeviceState");
+    qRegisterMetaType<PinoutMode>("CherryLink::PinoutMode");
+    qRegisterMetaType<PinoutMode>("PinoutMode");
+    qRegisterMetaType<ThemeMode>("CherryLink::ThemeMode");
+    qRegisterMetaType<Language>("CherryLink::Language");
+    qRegisterMetaType<SerialViewMode>("CherryLink::SerialViewMode");
     qRegisterMetaType<UsbDeviceInfo>("CherryLink::UsbDeviceInfo");
     qRegisterMetaType<DeviceIdentity>("CherryLink::DeviceIdentity");
     qRegisterMetaType<QVector<UsbDeviceInfo>>("QVector<CherryLink::UsbDeviceInfo>");
     qRegisterMetaType<FirmwareImage>("CherryLink::FirmwareImage");
     qRegisterMetaType<ChipEntry>("CherryLink::ChipEntry");
     qRegisterMetaType<ProgrammerProtocol::SfdpInfo>("CherryLink::ProgrammerProtocol::SfdpInfo");
+}
+
+DeviceManager::DeviceManager(QObject *parent)
+    : QObject(parent)
+{
+    registerMetaTypes();
 
     m_workerThread = new QThread(this);
     m_worker = new Worker(m_upgradeCancelRequested, m_flashAbortRequested);
@@ -1358,26 +1370,36 @@ DeviceManager::DeviceManager(QObject *parent)
 
     connect(m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
 
-    connect(m_worker, &Worker::stateChanged, this, &DeviceManager::stateChanged);
-    connect(m_worker, &Worker::usbDeviceInfoChanged, this, &DeviceManager::usbDeviceInfoChanged);
-    connect(m_worker, &Worker::deviceIdentityChanged, this, &DeviceManager::deviceIdentityChanged);
-    connect(
-        m_worker, &Worker::availableDevicesChanged, this, &DeviceManager::availableDevicesChanged);
-    connect(m_worker, &Worker::operationLockedChanged, this, &DeviceManager::operationLockedChanged);
-    connect(
-        m_worker, &Worker::permissionErrorDetected, this, &DeviceManager::permissionErrorDetected);
-    connect(m_worker, &Worker::modeTransitionFailed, this, &DeviceManager::modeTransitionFailed);
-    connect(m_worker, &Worker::upgradeStageChanged, this, &DeviceManager::upgradeStageChanged);
-    connect(m_worker, &Worker::upgradeProgressChanged, this, &DeviceManager::upgradeProgressChanged);
-    connect(m_worker,
-            &Worker::upgradeCancelAllowedChanged,
-            this,
-            &DeviceManager::upgradeCancelAllowedChanged);
-    connect(m_worker, &Worker::upgradeFinished, this, &DeviceManager::upgradeFinished);
-    connect(m_worker, &Worker::flashProgressChanged, this, &DeviceManager::flashProgressChanged);
-    connect(m_worker, &Worker::flashIdentifyFinished, this, &DeviceManager::flashIdentifyFinished);
-    connect(m_worker, &Worker::flashReadFinished, this, &DeviceManager::flashReadFinished);
-    connect(m_worker, &Worker::flashOperationFinished, this, &DeviceManager::flashOperationFinished);
+    connect(m_worker, &Worker::stateChanged, this, &DeviceManager::stateChanged,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::usbDeviceInfoChanged, this, &DeviceManager::usbDeviceInfoChanged,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::deviceIdentityChanged, this, &DeviceManager::deviceIdentityChanged,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::availableDevicesChanged, this,
+            &DeviceManager::availableDevicesChanged, Qt::QueuedConnection);
+    connect(m_worker, &Worker::operationLockedChanged, this,
+            &DeviceManager::operationLockedChanged, Qt::QueuedConnection);
+    connect(m_worker, &Worker::permissionErrorDetected, this,
+            &DeviceManager::permissionErrorDetected, Qt::QueuedConnection);
+    connect(m_worker, &Worker::modeTransitionFailed, this, &DeviceManager::modeTransitionFailed,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::upgradeStageChanged, this, &DeviceManager::upgradeStageChanged,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::upgradeProgressChanged, this,
+            &DeviceManager::upgradeProgressChanged, Qt::QueuedConnection);
+    connect(m_worker, &Worker::upgradeCancelAllowedChanged, this,
+            &DeviceManager::upgradeCancelAllowedChanged, Qt::QueuedConnection);
+    connect(m_worker, &Worker::upgradeFinished, this, &DeviceManager::upgradeFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::flashProgressChanged, this, &DeviceManager::flashProgressChanged,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::flashIdentifyFinished, this, &DeviceManager::flashIdentifyFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::flashReadFinished, this, &DeviceManager::flashReadFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::flashOperationFinished, this,
+            &DeviceManager::flashOperationFinished, Qt::QueuedConnection);
 }
 
 DeviceManager::~DeviceManager()

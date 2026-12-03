@@ -109,6 +109,12 @@ public:
     FnWritePipe writePipe = nullptr;
 
 private:
+    template <typename Fn>
+    static Fn loadProc(HMODULE mod, const char *name)
+    {
+        return reinterpret_cast<Fn>(reinterpret_cast<void (*)()>(GetProcAddress(mod, name)));
+    }
+
     WinUsbApi()
     {
         m_mod = LoadLibraryW(L"winusb.dll");
@@ -117,17 +123,15 @@ private:
             m_loadError = formatWinError(GetLastError());
             return;
         }
-        initialize = reinterpret_cast<FnInitialize>(GetProcAddress(m_mod, "WinUsb_Initialize"));
-        free = reinterpret_cast<FnFree>(GetProcAddress(m_mod, "WinUsb_Free"));
-        getDescriptor =
-            reinterpret_cast<FnGetDescriptor>(GetProcAddress(m_mod, "WinUsb_GetDescriptor"));
-        queryInterfaceSettings = reinterpret_cast<FnQueryInterfaceSettings>(
-            GetProcAddress(m_mod, "WinUsb_QueryInterfaceSettings"));
-        queryPipe = reinterpret_cast<FnQueryPipe>(GetProcAddress(m_mod, "WinUsb_QueryPipe"));
-        setPipePolicy =
-            reinterpret_cast<FnSetPipePolicy>(GetProcAddress(m_mod, "WinUsb_SetPipePolicy"));
-        readPipe = reinterpret_cast<FnReadPipe>(GetProcAddress(m_mod, "WinUsb_ReadPipe"));
-        writePipe = reinterpret_cast<FnWritePipe>(GetProcAddress(m_mod, "WinUsb_WritePipe"));
+        initialize = loadProc<FnInitialize>(m_mod, "WinUsb_Initialize");
+        free = loadProc<FnFree>(m_mod, "WinUsb_Free");
+        getDescriptor = loadProc<FnGetDescriptor>(m_mod, "WinUsb_GetDescriptor");
+        queryInterfaceSettings =
+            loadProc<FnQueryInterfaceSettings>(m_mod, "WinUsb_QueryInterfaceSettings");
+        queryPipe = loadProc<FnQueryPipe>(m_mod, "WinUsb_QueryPipe");
+        setPipePolicy = loadProc<FnSetPipePolicy>(m_mod, "WinUsb_SetPipePolicy");
+        readPipe = loadProc<FnReadPipe>(m_mod, "WinUsb_ReadPipe");
+        writePipe = loadProc<FnWritePipe>(m_mod, "WinUsb_WritePipe");
 
         m_ready = initialize && free && getDescriptor && queryInterfaceSettings && queryPipe &&
                   setPipePolicy && readPipe && writePipe;
@@ -283,7 +287,8 @@ QList<GUID> readDeviceInterfaceGuids(HDEVINFO devInfo, SP_DEVINFO_DATA &devData)
         }
     };
 
-    HKEY hKey = SetupDiOpenDevRegKey(devInfo, &devData, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
+    HKEY hKey =
+        SetupDiOpenDevRegKey(devInfo, &devData, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_QUERY_VALUE);
     if (hKey != INVALID_HANDLE_VALUE)
     {
         auto readKeyValue = [&](const wchar_t *valName) {
@@ -335,7 +340,9 @@ QList<GUID> readDeviceInterfaceGuids(HDEVINFO devInfo, SP_DEVINFO_DATA &devData)
     return guids;
 }
 
-QString findInterfacePathForDevInst(DEVINST targetInst, const QList<GUID> &guids)
+QString findInterfacePathForDevInst(DEVINST targetInst,
+                                    const QString &targetInstId,
+                                    const QList<GUID> &guids)
 {
     for (const GUID &guid : guids)
     {
@@ -365,17 +372,46 @@ QString findInterfacePathForDevInst(DEVINST targetInst, const QList<GUID> &guids
             SP_DEVINFO_DATA devData {};
             devData.cbSize = sizeof(SP_DEVINFO_DATA);
             if (SetupDiGetDeviceInterfaceDetailW(
-                    ifaceInfo, &ifaceData, detail, reqSize, nullptr, &devData) &&
-                devData.DevInst == targetInst)
+                    ifaceInfo, &ifaceData, detail, reqSize, nullptr, &devData))
             {
-                const QString path = QString::fromWCharArray(detail->DevicePath);
-                SetupDiDestroyDeviceInfoList(ifaceInfo);
-                return path;
+                bool sameInst = (devData.DevInst == targetInst);
+                if (!sameInst && !targetInstId.isEmpty())
+                {
+                    wchar_t idBuf[512] = {0};
+                    if (CM_Get_Device_IDW(devData.DevInst, idBuf, 512, 0) == CR_SUCCESS)
+                    {
+                        sameInst = (QString::fromWCharArray(idBuf).compare(
+                                        targetInstId, Qt::CaseInsensitive) == 0);
+                    }
+                }
+                if (sameInst)
+                {
+                    const QString path = QString::fromWCharArray(detail->DevicePath);
+                    SetupDiDestroyDeviceInfoList(ifaceInfo);
+                    return path;
+                }
             }
         }
         SetupDiDestroyDeviceInfoList(ifaceInfo);
     }
     return {};
+}
+
+bool matchesCherryLinkVidPid(const QString &instId, const QStringList &hwIds)
+{
+    const QString vidPidNeedle = QStringLiteral("VID_1A86&PID_0204");
+    if (instId.contains(vidPidNeedle, Qt::CaseInsensitive))
+    {
+        return true;
+    }
+    for (const QString &hw : hwIds)
+    {
+        if (hw.contains(vidPidNeedle, Qt::CaseInsensitive))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool isWinUsbInterfacePathPresent(const QString &devicePath)
@@ -386,7 +422,7 @@ bool isWinUsbInterfacePathPresent(const QString &devicePath)
     }
 
     HDEVINFO devInfo = SetupDiGetClassDevsW(
-        nullptr, L"USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+        nullptr, nullptr, nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);
     if (devInfo == INVALID_HANDLE_VALUE)
     {
         return false;
@@ -394,7 +430,6 @@ bool isWinUsbInterfacePathPresent(const QString &devicePath)
 
     SP_DEVINFO_DATA devData {};
     devData.cbSize = sizeof(SP_DEVINFO_DATA);
-    const QString vidPidNeedle = QStringLiteral("VID_1A86&PID_0204");
 
     for (DWORD i = 0; SetupDiEnumDeviceInfo(devInfo, i, &devData); ++i)
     {
@@ -404,13 +439,17 @@ bool isWinUsbInterfacePathPresent(const QString &devicePath)
             continue;
         }
         const QString instId = QString::fromWCharArray(idBuf);
-        if (!instId.contains(vidPidNeedle, Qt::CaseInsensitive))
+        if (!instId.contains(QStringLiteral("VID_1A86&PID_0204"), Qt::CaseInsensitive))
         {
-            continue;
+            const QStringList hwIds = readDevRegMultiSz(devInfo, devData, SPDRP_HARDWAREID);
+            if (!matchesCherryLinkVidPid(instId, hwIds))
+            {
+                continue;
+            }
         }
         QList<GUID> guids = readDeviceInterfaceGuids(devInfo, devData);
         guids.append(kGuidDevInterfaceUsbDevice);
-        const QString foundPath = findInterfacePathForDevInst(devData.DevInst, guids);
+        const QString foundPath = findInterfacePathForDevInst(devData.DevInst, instId, guids);
         if (!foundPath.isEmpty() && foundPath.compare(devicePath, Qt::CaseInsensitive) == 0)
         {
             SetupDiDestroyDeviceInfoList(devInfo);
@@ -510,13 +549,12 @@ void enumerateWinUsbDevices(QVector<UsbDeviceInfo> &readyOut, QVector<UsbDeviceI
     blockedOut.clear();
 
     HDEVINFO devInfo = SetupDiGetClassDevsW(
-        nullptr, L"USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+        nullptr, nullptr, nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);
     if (devInfo == INVALID_HANDLE_VALUE)
     {
         return;
     }
 
-    const QString vidPidNeedle = QStringLiteral("VID_1A86&PID_0204");
     const bool winUsbLoaded = WinUsbApi::instance().isAvailable();
     const QString winUsbErr = WinUsbApi::instance().loadError();
 
@@ -531,9 +569,14 @@ void enumerateWinUsbDevices(QVector<UsbDeviceInfo> &readyOut, QVector<UsbDeviceI
             continue;
         }
         const QString instId = QString::fromWCharArray(idBuf);
-        if (!instId.contains(vidPidNeedle, Qt::CaseInsensitive))
+        QStringList hwIds;
+        if (!instId.contains(QStringLiteral("VID_1A86&PID_0204"), Qt::CaseInsensitive))
         {
-            continue;
+            hwIds = readDevRegMultiSz(devInfo, devData, SPDRP_HARDWAREID);
+            if (!matchesCherryLinkVidPid(instId, hwIds))
+            {
+                continue;
+            }
         }
 
         const QString service = readDevRegString(devInfo, devData, SPDRP_SERVICE);
@@ -564,7 +607,10 @@ void enumerateWinUsbDevices(QVector<UsbDeviceInfo> &readyOut, QVector<UsbDeviceI
             info.deviceAddress = static_cast<uint8_t>(devAddr & 0xFFU);
         }
 
-        const QStringList hwIds = readDevRegMultiSz(devInfo, devData, SPDRP_HARDWAREID);
+        if (hwIds.isEmpty())
+        {
+            hwIds = readDevRegMultiSz(devInfo, devData, SPDRP_HARDWAREID);
+        }
         info.bcdDevice = extractRevisionFromHardwareIds(hwIds);
         info.product = readDevRegString(devInfo, devData, SPDRP_FRIENDLYNAME);
         if (info.product.isEmpty())
@@ -572,14 +618,10 @@ void enumerateWinUsbDevices(QVector<UsbDeviceInfo> &readyOut, QVector<UsbDeviceI
             info.product = readDevRegString(devInfo, devData, SPDRP_DEVICEDESC);
         }
         info.serialNumber = extractSerialFromDevInst(devData.DevInst, instId);
-        if (!hasMi)
-        {
-            info.numInterfaces = 1;
-        }
 
         QList<GUID> candidateGuids = readDeviceInterfaceGuids(devInfo, devData);
         candidateGuids.append(kGuidDevInterfaceUsbDevice);
-        info.winDevicePath = findInterfacePathForDevInst(devData.DevInst, candidateGuids);
+        info.winDevicePath = findInterfacePathForDevInst(devData.DevInst, instId, candidateGuids);
         detectBootloaderFlags(info);
 
         if (winUsbLoaded &&

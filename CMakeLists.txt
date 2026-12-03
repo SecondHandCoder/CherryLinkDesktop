@@ -403,4 +403,46 @@ if(CHERRYLINK_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pro
         target_compile_options(CherryLinkDapTests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME CherryLinkDapTests COMMAND CherryLinkDapTests)
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_devicemanager.cpp")
+        add_executable(CherryLinkDeviceManagerTests
+            tests/test_devicemanager.cpp
+            src/core/DeviceManager.h
+            src/core/DeviceManager.cpp
+            src/core/AppLog.h
+            src/core/AppLog.cpp
+            src/protocol/BootloaderProtocol.h
+            src/protocol/BootloaderProtocol.cpp
+            src/protocol/DapProtocol.h
+            src/protocol/DapProtocol.cpp
+            src/protocol/FirmwareImage.h
+            src/protocol/FirmwareImage.cpp
+            src/protocol/ProgrammerProtocol.h
+            src/protocol/ProgrammerProtocol.cpp
+            src/modules/flash/ChipDatabase.h
+            src/modules/flash/ChipDatabase.cpp
+            src/transport/UsbDeviceInfo.h
+            src/transport/UsbBulkTransport.h
+            src/transport/UsbBulkTransport.cpp
+        )
+        target_include_directories(CherryLinkDeviceManagerTests PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        )
+        target_link_libraries(CherryLinkDeviceManagerTests PRIVATE Qt${QT_VERSION_MAJOR}::Core)
+        if(TARGET PkgConfig::LIBUSB)
+            target_link_libraries(CherryLinkDeviceManagerTests PRIVATE PkgConfig::LIBUSB)
+        else()
+            target_include_directories(CherryLinkDeviceManagerTests PRIVATE "${LIBUSB_INCLUDE_DIR}")
+            target_link_libraries(CherryLinkDeviceManagerTests PRIVATE "${LIBUSB_LIBRARY}")
+        endif()
+        if(WIN32)
+            target_link_libraries(CherryLinkDeviceManagerTests PRIVATE setupapi cfgmgr32 advapi32)
+        endif()
+        if(MSVC)
+            target_compile_options(CherryLinkDeviceManagerTests PRIVATE /W4 /utf-8 /Zc:__cplusplus)
+        else()
+            target_compile_options(CherryLinkDeviceManagerTests PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+        add_test(NAME CherryLinkDeviceManagerTests COMMAND CherryLinkDeviceManagerTests)
+    endif()
 endif()
