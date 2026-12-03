@@ -77,11 +77,11 @@ cmake --build build -j
 
 - **Windows 7 / Windows 10 NSIS 安装包**（在 Windows PowerShell 运行，需已配置 Qt 5.15 / MSYS2 UCRT64 / Rust / NSIS）：
   ```powershell
-  powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1 -Target All -VersionTag v20261202
+  powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1 -Target All -VersionTag v20261203
   ```
 - **Ubuntu / Debian `.deb` 安装包**（在 Ubuntu / WSL2 下运行）：
   ```bash
-  bash packaging/linux/build_ubuntu_deb.sh v20261202
+  bash packaging/linux/build_ubuntu_deb.sh v20261203
   ```
 
 生成后的安装包默认输出至 `dist/` 目录，各平台资产命名规则详见 [packaging/RELEASE_NAMING.md](packaging/RELEASE_NAMING.md)。

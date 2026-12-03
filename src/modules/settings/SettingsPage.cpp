@@ -10,6 +10,7 @@
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QEvent>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -17,6 +18,8 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSizePolicy>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -33,19 +36,38 @@ constexpr const char *kUdevInstallCmd =
 SettingsPage::SettingsPage(QWidget *parent)
     : QWidget(parent)
 {
-    auto *rootLayout = new QVBoxLayout(this);
+    auto *outerLayout = new QVBoxLayout(this);
+    outerLayout->setContentsMargins(0, 0, 0, 0);
+    outerLayout->setSpacing(0);
+
+    auto *scrollArea = new QScrollArea(this);
+    scrollArea->setObjectName(QStringLiteral("SettingsScrollArea"));
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea->setStyleSheet(
+        QStringLiteral("QScrollArea#SettingsScrollArea { background: transparent; border: none; }"));
+    scrollArea->viewport()->setAutoFillBackground(false);
+
+    auto *contentWidget = new QWidget(scrollArea);
+    contentWidget->setObjectName(QStringLiteral("SettingsScrollContent"));
+    contentWidget->setAutoFillBackground(false);
+    contentWidget->setStyleSheet(
+        QStringLiteral("QWidget#SettingsScrollContent { background: transparent; }"));
+
+    auto *rootLayout = new QVBoxLayout(contentWidget);
     rootLayout->setContentsMargins(16, 16, 16, 16);
     rootLayout->setSpacing(12);
 
-    m_titleLabel = new QLabel(this);
+    m_titleLabel = new QLabel(contentWidget);
     m_titleLabel->setObjectName(QStringLiteral("PageTitle"));
-    m_subtitleLabel = new QLabel(this);
+    m_subtitleLabel = new QLabel(contentWidget);
     m_subtitleLabel->setObjectName(QStringLiteral("PageSubtitle"));
     rootLayout->addWidget(m_titleLabel);
     rootLayout->addWidget(m_subtitleLabel);
 
     // 1. Appearance & Language
-    m_uiGroup = new QGroupBox(this);
+    m_uiGroup = new QGroupBox(contentWidget);
     auto *uiGrid = new QGridLayout(m_uiGroup);
     uiGrid->setHorizontalSpacing(14);
     uiGrid->setVerticalSpacing(10);
@@ -75,7 +97,7 @@ SettingsPage::SettingsPage(QWidget *parent)
     rootLayout->addWidget(m_uiGroup);
 
     // 2. Network, Firmware & Desktop Update Repos
-    m_netGroup = new QGroupBox(this);
+    m_netGroup = new QGroupBox(contentWidget);
     auto *netGrid = new QGridLayout(m_netGroup);
     netGrid->setHorizontalSpacing(14);
     netGrid->setVerticalSpacing(10);
@@ -90,6 +112,8 @@ SettingsPage::SettingsPage(QWidget *parent)
     m_proxyEdit = new QLineEdit(m_netGroup);
     m_saveNetBtn = new QPushButton(m_netGroup);
     m_saveNetBtn->setProperty("variant", QStringLiteral("primary"));
+    m_saveNetBtn->setMinimumHeight(32);
+    m_saveNetBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
     netGrid->addWidget(m_repoLabel, 0, 0);
     netGrid->addWidget(m_repoEdit, 0, 1);
@@ -104,7 +128,7 @@ SettingsPage::SettingsPage(QWidget *parent)
     rootLayout->addWidget(m_netGroup);
 
     // 3. Windows 7 WinUSB & USB-CDC Driver Installer
-    m_winDriverGroup = new QGroupBox(this);
+    m_winDriverGroup = new QGroupBox(contentWidget);
     auto *winLayout = new QVBoxLayout(m_winDriverGroup);
     winLayout->setSpacing(8);
 
@@ -120,11 +144,15 @@ SettingsPage::SettingsPage(QWidget *parent)
     auto *winBtnRow = new QHBoxLayout();
     winBtnRow->setSpacing(8);
     m_installWinDriversBtn = new QPushButton(m_winDriverGroup);
+    m_installWinDriversBtn->setMinimumHeight(32);
+    m_installWinDriversBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     if (Win7DriverInstaller::isWindows7())
     {
         m_installWinDriversBtn->setProperty("variant", QStringLiteral("primary"));
     }
     m_openWinDriversBtn = new QPushButton(m_winDriverGroup);
+    m_openWinDriversBtn->setMinimumHeight(32);
+    m_openWinDriversBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     winBtnRow->addWidget(m_installWinDriversBtn);
     winBtnRow->addWidget(m_openWinDriversBtn);
     winBtnRow->addStretch(1);
@@ -139,7 +167,7 @@ SettingsPage::SettingsPage(QWidget *parent)
 #endif
 
     // 4. Linux udev permission helper
-    m_linuxGroup = new QGroupBox(this);
+    m_linuxGroup = new QGroupBox(contentWidget);
     auto *linuxLayout = new QVBoxLayout(m_linuxGroup);
     linuxLayout->setSpacing(8);
 
@@ -153,12 +181,16 @@ SettingsPage::SettingsPage(QWidget *parent)
     m_udevCmdEdit = new QLineEdit(QString::fromLatin1(kUdevInstallCmd), m_linuxGroup);
     m_udevCmdEdit->setReadOnly(true);
     m_copyUdevBtn = new QPushButton(m_linuxGroup);
+    m_copyUdevBtn->setMinimumHeight(32);
+    m_copyUdevBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     cmdRow->addWidget(m_udevCmdEdit, 1);
     cmdRow->addWidget(m_copyUdevBtn);
     linuxLayout->addLayout(cmdRow);
     rootLayout->addWidget(m_linuxGroup);
 
     rootLayout->addStretch(1);
+    scrollArea->setWidget(contentWidget);
+    outerLayout->addWidget(scrollArea);
 
     connect(m_themeCombo,
             QOverload<int>::of(&QComboBox::currentIndexChanged),

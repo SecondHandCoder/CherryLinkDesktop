@@ -5,9 +5,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-VERSION_TAG="${1:-v20261202}"
+VERSION_TAG="${1:-v20261203}"
 DEB_VERSION="${VERSION_TAG#v}"
-# Normalize numeric date tag like 20261202 -> 2026.12.02 for Debian package ordering
+# Normalize numeric date tag like 20261203 -> 2026.12.03 for Debian package ordering
 if [[ "$DEB_VERSION" =~ ^([0-9]{4})([0-9]{2})([0-9]{2})$ ]]; then
     DEB_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
 fi
