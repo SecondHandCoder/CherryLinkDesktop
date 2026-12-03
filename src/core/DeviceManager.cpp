@@ -148,7 +148,10 @@ public slots:
 #else
                     const bool isLinux = false;
 #endif
-                    const QString detail = UsbBulkTransport::errorString(blockedDev.lastLibusbError);
+                    const QString detail =
+                        !blockedDev.diagnosticDetail.isEmpty()
+                            ? blockedDev.diagnosticDetail
+                            : UsbBulkTransport::errorString(blockedDev.lastLibusbError);
                     AppLog::instance().warning(
                         QStringLiteral("USB"),
                         QStringLiteral("Access blocked for CherryLink (%1): %2")
@@ -162,6 +165,7 @@ public slots:
         else
         {
             m_lastPermErrKey.clear();
+            m_lastOpenErrKey.clear();
         }
 
         if (curState == DeviceState::Disconnected)
@@ -1093,6 +1097,10 @@ private:
     }
     static bool matchesTarget(const UsbDeviceInfo &candidate, const UsbDeviceInfo &ref)
     {
+        if (!ref.winDevicePath.isEmpty() && !candidate.winDevicePath.isEmpty())
+        {
+            return candidate.winDevicePath.compare(ref.winDevicePath, Qt::CaseInsensitive) == 0;
+        }
         if (!ref.serialNumber.isEmpty() && !ref.isLegacyBoard &&
             !candidate.serialNumber.isEmpty() && !candidate.isLegacyBoard)
         {
@@ -1163,8 +1171,14 @@ private:
         int libErr = 0;
         if (!m_transport.open(dev, &err, &libErr))
         {
-            if (libErr == -12 || libErr == -3)
+            const QString key = QStringLiteral("open:%1:%2").arg(dev.topologyKey(), err);
+            if (key != m_lastOpenErrKey)
             {
+                m_lastOpenErrKey = key;
+                AppLog::instance().warning(
+                    QStringLiteral("USB"),
+                    QStringLiteral("Failed to open CherryLink (%1): %2")
+                        .arg(dev.topologyKey(), err));
 #ifdef Q_OS_LINUX
                 emit permissionErrorDetected(true, err);
 #else
@@ -1173,6 +1187,8 @@ private:
             }
             return;
         }
+        m_lastPermErrKey.clear();
+        m_lastOpenErrKey.clear();
 
         const UsbDeviceInfo opened = m_transport.openedDeviceInfo();
         updateDeviceInfo(opened);
@@ -1312,6 +1328,7 @@ private:
     UsbDeviceInfo m_activeInfo;
     DeviceIdentity m_identity;
     QString m_lastPermErrKey;
+    QString m_lastOpenErrKey;
 
     std::atomic_bool &m_cancelFlag;
     std::atomic_bool &m_flashAbortFlag;

@@ -34,10 +34,17 @@ struct UsbDeviceInfo
     bool permissionDenied = false;
     int lastLibusbError = 0;
 
+    QString winDevicePath;
+    QString diagnosticDetail;
+
     bool isValid() const { return vid == ProtocolConstants::kUsbVid && pid == ProtocolConstants::kUsbPid; }
 
     QString topologyKey() const
     {
+        if (!winDevicePath.isEmpty() && busNumber == 0 && portPath.isEmpty())
+        {
+            return winDevicePath.toLower();
+        }
         QString key = QStringLiteral("bus%1:").arg(busNumber);
         if (portPath.isEmpty())
         {

@@ -28,7 +28,11 @@ public:
     UsbBulkTransport &operator=(const UsbBulkTransport &) = delete;
 
     bool isInitialized() const { return m_ctx != nullptr; }
+#ifdef Q_OS_WIN
+    bool isOpen() const { return m_handle != nullptr || (m_useWinUsbNative && m_winUsbHandle != nullptr); }
+#else
     bool isOpen() const { return m_handle != nullptr; }
+#endif
 
     QVector<UsbDeviceInfo> enumerateDevices();
     bool isDeviceStillPresent(const UsbDeviceInfo &info) const;
@@ -60,6 +64,14 @@ private:
     libusb_device_handle *m_handle = nullptr;
     UsbDeviceInfo m_openedInfo;
     bool m_interfaceClaimed = false;
+
+#ifdef Q_OS_WIN
+    void *m_winFileHandle = reinterpret_cast<void *>(-1);
+    void *m_winUsbHandle = nullptr;
+    int m_winReadTimeoutMs = -1;
+    int m_winWriteTimeoutMs = -1;
+    bool m_useWinUsbNative = false;
+#endif
 };
 
 } // namespace CherryLink

@@ -225,7 +225,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(${PROJECT_NAME} PRIVATE shell32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE shell32 setupapi cfgmgr32 advapi32)
 endif()
 
 if(CHERRYLINK_HAS_QWINDOWKIT)
@@ -375,6 +375,9 @@ if(CHERRYLINK_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pro
     else()
         target_include_directories(CherryLinkFlashTests PRIVATE "${LIBUSB_INCLUDE_DIR}")
         target_link_libraries(CherryLinkFlashTests PRIVATE "${LIBUSB_LIBRARY}")
+    endif()
+    if(WIN32)
+        target_link_libraries(CherryLinkFlashTests PRIVATE setupapi cfgmgr32 advapi32)
     endif()
     if(MSVC)
         target_compile_options(CherryLinkFlashTests PRIVATE /W4 /utf-8 /Zc:__cplusplus)
