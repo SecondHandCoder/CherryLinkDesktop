@@ -338,6 +338,8 @@ if(CHERRYLINK_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pro
     add_executable(CherryLinkSerialTests
         tests/test_serial.cpp
         src/modules/serial/SerialTypes.h
+        src/modules/serial/SerialController.h
+        src/modules/serial/SerialController.cpp
         src/modules/serial/SerialLogBuffer.h
         src/modules/serial/SerialLogBuffer.cpp
         src/modules/serial/Vt100Screen.h

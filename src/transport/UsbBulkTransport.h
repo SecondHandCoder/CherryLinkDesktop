@@ -54,6 +54,7 @@ public:
                         int timeoutMs = 1500,
                         QString *errorOut = nullptr);
 
+    static void classifyBootloaderFlags(UsbDeviceInfo &info);
     static QString errorString(int libusbErr);
 
 private:

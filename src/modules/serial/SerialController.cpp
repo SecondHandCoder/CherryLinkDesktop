@@ -65,7 +65,7 @@ public slots:
     {
         if (!m_port)
         {
-            return;
+            init();
         }
         cleanupPort(false);
 
@@ -272,6 +272,10 @@ private:
 SerialController::SerialController(QObject *parent)
     : QObject(parent)
 {
+    qRegisterMetaType<SerialSettings>("CherryLink::SerialSettings");
+    qRegisterMetaType<SerialSettings>("SerialSettings");
+    qRegisterMetaType<SerialPortDescriptor>("CherryLink::SerialPortDescriptor");
+
     m_thread = new QThread(this);
     m_worker = new Worker(m_isOpen);
     m_worker->moveToThread(m_thread);
@@ -279,10 +283,14 @@ SerialController::SerialController(QObject *parent)
     connect(m_thread, &QThread::started, m_worker, &Worker::init);
     connect(m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
 
-    connect(m_worker, &Worker::connectionChanged, this, &SerialController::connectionChanged);
-    connect(m_worker, &Worker::dataReceived, this, &SerialController::dataReceived);
-    connect(m_worker, &Worker::errorOccurred, this, &SerialController::errorOccurred);
-    connect(m_worker, &Worker::statsUpdated, this, &SerialController::statsUpdated);
+    connect(m_worker, &Worker::connectionChanged, this, &SerialController::connectionChanged,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::dataReceived, this, &SerialController::dataReceived,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::errorOccurred, this, &SerialController::errorOccurred,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::statsUpdated, this, &SerialController::statsUpdated,
+            Qt::QueuedConnection);
 
     m_thread->start();
 }
@@ -291,7 +299,7 @@ SerialController::~SerialController()
 {
     if (m_thread && m_thread->isRunning())
     {
-        QMetaObject::invokeMethod(m_worker, "closePort", Qt::BlockingQueuedConnection);
+        QMetaObject::invokeMethod(m_worker, &Worker::closePort, Qt::BlockingQueuedConnection);
         m_thread->quit();
         m_thread->wait(2000);
     }
@@ -304,13 +312,13 @@ QString SerialController::openPortName() const
 
 void SerialController::openPort(const SerialSettings &settings)
 {
-    QMetaObject::invokeMethod(m_worker, "openPort", Qt::QueuedConnection,
-                              Q_ARG(CherryLink::SerialSettings, settings));
+    QMetaObject::invokeMethod(
+        m_worker, [w = m_worker, settings]() { w->openPort(settings); }, Qt::QueuedConnection);
 }
 
 void SerialController::closePort()
 {
-    QMetaObject::invokeMethod(m_worker, "closePort", Qt::QueuedConnection);
+    QMetaObject::invokeMethod(m_worker, &Worker::closePort, Qt::QueuedConnection);
 }
 
 void SerialController::sendData(const QByteArray &data)
@@ -319,23 +327,25 @@ void SerialController::sendData(const QByteArray &data)
     {
         return;
     }
-    QMetaObject::invokeMethod(m_worker, "sendData", Qt::QueuedConnection,
-                              Q_ARG(QByteArray, data));
+    QMetaObject::invokeMethod(
+        m_worker, [w = m_worker, data]() { w->sendData(data); }, Qt::QueuedConnection);
 }
 
 void SerialController::setDtr(bool enabled)
 {
-    QMetaObject::invokeMethod(m_worker, "setDtr", Qt::QueuedConnection, Q_ARG(bool, enabled));
+    QMetaObject::invokeMethod(
+        m_worker, [w = m_worker, enabled]() { w->setDtr(enabled); }, Qt::QueuedConnection);
 }
 
 void SerialController::setRts(bool enabled)
 {
-    QMetaObject::invokeMethod(m_worker, "setRts", Qt::QueuedConnection, Q_ARG(bool, enabled));
+    QMetaObject::invokeMethod(
+        m_worker, [w = m_worker, enabled]() { w->setRts(enabled); }, Qt::QueuedConnection);
 }
 
 void SerialController::resetCounters()
 {
-    QMetaObject::invokeMethod(m_worker, "resetCounters", Qt::QueuedConnection);
+    QMetaObject::invokeMethod(m_worker, &Worker::resetCounters, Qt::QueuedConnection);
 }
 
 QVector<SerialPortDescriptor> SerialController::enumeratePorts(const QString &activeDeviceUid)

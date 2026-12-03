@@ -693,7 +693,10 @@ void SerialPanel::onConnectionChanged(bool open, const QString &portName, const 
     {
         stopRepeatSending();
         m_repeatCheck->setChecked(false);
-        setStatusMessage(tr("Port closed"));
+        if (detail.isEmpty())
+        {
+            setStatusMessage(tr("Port closed"));
+        }
         AppLog::instance().info(QStringLiteral("Serial"), QStringLiteral("Serial port closed."));
     }
 }

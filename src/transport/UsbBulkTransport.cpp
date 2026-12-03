@@ -37,15 +37,6 @@ QString readUsbString(libusb_device_handle *handle, uint8_t idx)
     return QString::fromUtf8(reinterpret_cast<const char *>(buf), len).trimmed();
 }
 
-void detectBootloaderFlags(UsbDeviceInfo &info)
-{
-    const bool byProduct = info.product.contains(QStringLiteral("Boot"), Qt::CaseInsensitive);
-    const bool byBcd = (info.bcdDevice == ProtocolConstants::kBcdDeviceBoot);
-    const bool byIntfCount = (info.numInterfaces == 1);
-    info.isBootloader = byProduct || byBcd || byIntfCount;
-    info.isLegacyBoard = (info.serialNumber == QLatin1String(ProtocolConstants::kLegacySerialNumber));
-}
-
 #ifdef Q_OS_WIN
 
 const GUID kGuidCmsisDapV2 = {
@@ -622,7 +613,7 @@ void enumerateWinUsbDevices(QVector<UsbDeviceInfo> &readyOut, QVector<UsbDeviceI
         QList<GUID> candidateGuids = readDeviceInterfaceGuids(devInfo, devData);
         candidateGuids.append(kGuidDevInterfaceUsbDevice);
         info.winDevicePath = findInterfacePathForDevInst(devData.DevInst, instId, candidateGuids);
-        detectBootloaderFlags(info);
+        UsbBulkTransport::classifyBootloaderFlags(info);
 
         if (winUsbLoaded &&
             service.compare(QStringLiteral("WinUSB"), Qt::CaseInsensitive) == 0 &&
@@ -662,6 +653,18 @@ void enumerateWinUsbDevices(QVector<UsbDeviceInfo> &readyOut, QVector<UsbDeviceI
 #endif // Q_OS_WIN
 
 } // namespace
+
+void UsbBulkTransport::classifyBootloaderFlags(UsbDeviceInfo &info)
+{
+    const bool isCompositeMi00 =
+        info.winDevicePath.contains(QStringLiteral("mi_00"), Qt::CaseInsensitive);
+    const bool byProduct = info.product.contains(QStringLiteral("Boot"), Qt::CaseInsensitive);
+    const bool byBcd = (info.bcdDevice == ProtocolConstants::kBcdDeviceBoot);
+    const bool byIntfCount = (!isCompositeMi00 && info.numInterfaces == 1);
+    info.isBootloader = byProduct || byBcd || byIntfCount;
+    info.isLegacyBoard =
+        (info.serialNumber == QLatin1String(ProtocolConstants::kLegacySerialNumber));
+}
 
 UsbBulkTransport::UsbBulkTransport()
 {
@@ -810,7 +813,7 @@ bool UsbBulkTransport::inspectDevice(libusb_device *dev, UsbDeviceInfo &outInfo)
         outInfo.manufacturer = m_openedInfo.manufacturer;
         outInfo.product = m_openedInfo.product;
         outInfo.serialNumber = m_openedInfo.serialNumber;
-        detectBootloaderFlags(outInfo);
+        classifyBootloaderFlags(outInfo);
         return true;
     }
 
@@ -832,7 +835,7 @@ bool UsbBulkTransport::inspectDevice(libusb_device *dev, UsbDeviceInfo &outInfo)
         }
     }
 
-    detectBootloaderFlags(outInfo);
+    classifyBootloaderFlags(outInfo);
     return true;
 }
 
@@ -965,6 +968,8 @@ bool UsbBulkTransport::open(const UsbDeviceInfo &target, QString *errorOut, int 
                     }
 
                     // Query USB device & configuration descriptors for bcdDevice, numInterfaces & strings
+                    const bool isCompositeChild =
+                        target.winDevicePath.contains(QStringLiteral("mi_00"), Qt::CaseInsensitive);
                     USB_CONFIGURATION_DESCRIPTOR cfgDesc {};
                     ULONG descLen = 0;
                     if (api.getDescriptor(hWinUsb, USB_CONFIGURATION_DESCRIPTOR_TYPE, 0, 0,
@@ -972,7 +977,11 @@ bool UsbBulkTransport::open(const UsbDeviceInfo &target, QString *errorOut, int 
                                           &descLen) &&
                         descLen >= sizeof(USB_CONFIGURATION_DESCRIPTOR))
                     {
-                        m_openedInfo.numInterfaces = cfgDesc.bNumInterfaces;
+                        // usbccgp.sys synthesizes a 1-interface config descriptor for MI_00 children
+                        if (!isCompositeChild || cfgDesc.bNumInterfaces > 1)
+                        {
+                            m_openedInfo.numInterfaces = cfgDesc.bNumInterfaces;
+                        }
                     }
 
                     USB_DEVICE_DESCRIPTOR devDesc {};
@@ -1013,7 +1022,7 @@ bool UsbBulkTransport::open(const UsbDeviceInfo &target, QString *errorOut, int 
                         }
                     }
 
-                    detectBootloaderFlags(m_openedInfo);
+                    classifyBootloaderFlags(m_openedInfo);
                     return true;
                 }
             }
@@ -1131,7 +1140,7 @@ bool UsbBulkTransport::open(const UsbDeviceInfo &target, QString *errorOut, int 
         {
             m_openedInfo.serialNumber = readUsbString(m_handle, desc.iSerialNumber);
         }
-        detectBootloaderFlags(m_openedInfo);
+        classifyBootloaderFlags(m_openedInfo);
     }
 
     libusb_free_device_list(list, 1);
