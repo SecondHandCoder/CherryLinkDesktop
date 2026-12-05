@@ -26,6 +26,9 @@ class DeviceManager final : public QObject
 public:
     static DeviceManager &instance();
     static void registerMetaTypes();
+    static bool matchesUsbTarget(const UsbDeviceInfo &candidate,
+                                 const UsbDeviceInfo &ref,
+                                 bool allowReenumeration = false);
 
     void start();
     void stop();

@@ -1,9 +1,14 @@
 #pragma once
 
+#include "modules/upgrade/AppSelfUpdater.h"
+
 #include <QByteArray>
 #include <QMetaType>
 #include <QObject>
 #include <QString>
+#include <QUrl>
+#include <QVector>
+#include <QtGlobal>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -46,6 +51,20 @@ public:
     void downloadAsset(const QString &rawUrl, const QString &fileName);
     void abortDownload();
 
+    static bool selectBestAsset(const QVector<AppSelfUpdater::ReleaseAssetCandidate> &assets,
+                                ReleaseAssetKind kind,
+                                GithubReleaseInfo &outInfo);
+    static bool parseWebReleasePage(const QString &repo,
+                                    const QUrl &finalUrl,
+                                    const QByteArray &htmlBytes,
+                                    GithubReleaseInfo &outInfo);
+    static QVector<AppSelfUpdater::ReleaseAssetCandidate>
+    parseExpandedAssetsHtml(const QByteArray &htmlBytes, QString *publishedAtOut = nullptr);
+    static QString formatApiFailureReason(int httpStatus,
+                                          const QByteArray &responseBody,
+                                          const QString &qtErrorString,
+                                          bool rateLimitRemainingZero = false);
+
 signals:
     void checkStarted();
     void latestReleaseReady(const CherryLink::GithubReleaseInfo &info);
@@ -58,11 +77,21 @@ signals:
 private:
     void applyProxySettings();
     QString applyMirrorPrefix(const QString &url) const;
+    void startWebFallbackCheck(quint64 seq,
+                               const QString &repo,
+                               ReleaseAssetKind kind,
+                               const QString &apiFailureReason);
+    void startWebAssetsFetch(quint64 seq,
+                             const QString &repo,
+                             ReleaseAssetKind kind,
+                             const GithubReleaseInfo &partialInfo,
+                             const QString &apiFailureReason);
 
     QNetworkAccessManager *m_nam = nullptr;
     QNetworkReply *m_checkReply = nullptr;
     QNetworkReply *m_downloadReply = nullptr;
     ReleaseAssetKind m_pendingKind = ReleaseAssetKind::Firmware;
+    quint64 m_checkSeq = 0;
 };
 
 } // namespace CherryLink

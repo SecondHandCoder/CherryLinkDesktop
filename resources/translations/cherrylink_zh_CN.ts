@@ -268,6 +268,7 @@
     <message><source>Checking...</source><translation>正在检查...</translation></message>
     <message><source>Checking</source><translation>检查中</translation></message>
     <message><source>Check Failed</source><translation>检查失败</translation></message>
+    <message><source>API Rate Limited</source><translation>API 限流</translation></message>
     <message><source>Offline / Error</source><translation>网络异常</translation></message>
     <message><source>GitHub check failed: %1</source><translation>GitHub 检查失败: %1</translation></message>
     <message><source>Downloading firmware... %1%</source><translation>正在下载固件... %1%</translation></message>

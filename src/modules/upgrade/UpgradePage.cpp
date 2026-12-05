@@ -303,7 +303,10 @@ UpgradePage::UpgradePage(QWidget *parent)
     connect(m_githubClient, &GithubReleaseClient::checkFailed, this, [this](const QString &err) {
         m_checkBtn->setEnabled(true);
         m_latestVerValue->setText(tr("Check Failed"));
-        m_updateBadge->setStatus(StatusBadge::Tone::Danger, tr("Offline / Error"));
+        const bool isRateLimited = err.contains(QStringLiteral("rate limit"), Qt::CaseInsensitive) ||
+                                   err.contains(QStringLiteral("HTTP 403"), Qt::CaseInsensitive);
+        m_updateBadge->setStatus(isRateLimited ? StatusBadge::Tone::Warning : StatusBadge::Tone::Danger,
+                                 isRateLimited ? tr("API Rate Limited") : tr("Offline / Error"));
         m_stageLabel->setText(tr("GitHub check failed: %1").arg(err));
         updateUiStates();
     });
@@ -385,7 +388,12 @@ UpgradePage::UpgradePage(QWidget *parent)
             [this](const QString &err) {
                 m_appCheckBtn->setEnabled(true);
                 m_appLatestVerValue->setText(tr("Check Failed"));
-                m_appUpdateBadge->setStatus(StatusBadge::Tone::Danger, tr("Offline / Error"));
+                const bool isRateLimited =
+                    err.contains(QStringLiteral("rate limit"), Qt::CaseInsensitive) ||
+                    err.contains(QStringLiteral("HTTP 403"), Qt::CaseInsensitive);
+                m_appUpdateBadge->setStatus(
+                    isRateLimited ? StatusBadge::Tone::Warning : StatusBadge::Tone::Danger,
+                    isRateLimited ? tr("API Rate Limited") : tr("Offline / Error"));
                 m_appStageLabel->setText(tr("GitHub check failed: %1").arg(err));
                 updateAppUiStates();
             });

@@ -319,15 +319,21 @@ if(CHERRYLINK_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pro
     enable_testing()
     add_executable(CherryLinkProtocolTests
         tests/test_protocol.cpp
+        src/core/AppConfig.h
+        src/core/AppConfig.cpp
+        src/core/AppLog.h
+        src/core/AppLog.cpp
         src/protocol/FirmwareImage.h
         src/protocol/FirmwareImage.cpp
         src/modules/upgrade/AppSelfUpdater.h
         src/modules/upgrade/AppSelfUpdater.cpp
+        src/modules/upgrade/GithubReleaseClient.h
+        src/modules/upgrade/GithubReleaseClient.cpp
     )
     target_include_directories(CherryLinkProtocolTests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
     )
-    target_link_libraries(CherryLinkProtocolTests PRIVATE Qt${QT_VERSION_MAJOR}::Core)
+    target_link_libraries(CherryLinkProtocolTests PRIVATE Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Network)
     if(MSVC)
         target_compile_options(CherryLinkProtocolTests PRIVATE /W4 /utf-8 /Zc:__cplusplus)
     else()

@@ -268,6 +268,7 @@
     <message><source>Checking...</source><translation>Checking...</translation></message>
     <message><source>Checking</source><translation>Checking</translation></message>
     <message><source>Check Failed</source><translation>Check Failed</translation></message>
+    <message><source>API Rate Limited</source><translation>API Rate Limited</translation></message>
     <message><source>Offline / Error</source><translation>Offline / Error</translation></message>
     <message><source>GitHub check failed: %1</source><translation>GitHub check failed: %1</translation></message>
     <message><source>Downloading firmware... %1%</source><translation>Downloading firmware... %1%</translation></message>

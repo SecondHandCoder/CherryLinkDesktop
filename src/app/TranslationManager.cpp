@@ -315,6 +315,7 @@ public:
             {QStringLiteral("Checking..."), QStringLiteral("正在检查...")},
             {QStringLiteral("Checking"), QStringLiteral("检查中")},
             {QStringLiteral("Check Failed"), QStringLiteral("检查失败")},
+            {QStringLiteral("API Rate Limited"), QStringLiteral("API 限流")},
             {QStringLiteral("Offline / Error"), QStringLiteral("网络异常")},
             {QStringLiteral("GitHub check failed: %1"), QStringLiteral("GitHub 检查失败: %1")},
             {QStringLiteral("Downloading firmware... %1%"), QStringLiteral("正在下载固件... %1%")},

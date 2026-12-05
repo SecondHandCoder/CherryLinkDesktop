@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QNetworkProxyFactory>
 
 int main(int argc, char *argv[])
 {
@@ -19,6 +20,7 @@ int main(int argc, char *argv[])
     QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 
     QApplication app(argc, argv);
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
     app.setOrganizationName(QStringLiteral("SecondHandCoder"));
     app.setOrganizationDomain(QStringLiteral("cherrylink.dev"));
     app.setApplicationName(QStringLiteral("CherryLinkDesktop"));

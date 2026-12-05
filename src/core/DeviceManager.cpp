@@ -352,7 +352,7 @@ public slots:
             emit upgradeStageChanged(QStringLiteral("Waiting for Bootloader USB re-enumeration..."));
             QString openErr;
             int libErr = 0;
-            if (!waitForReenumerationAndOpen(originInfo, true, 7000, &openErr, &libErr))
+            if (!waitForReenumerationAndOpen(originInfo, true, 10000, &openErr, &libErr))
             {
                 if (libErr == -12 || libErr == -3)
                 {
@@ -362,6 +362,7 @@ public slots:
                     emit permissionErrorDetected(false, openErr);
 #endif
                 }
+                setState(DeviceState::Disconnected, PinoutMode::Idle);
                 finishUpgrade(
                     false,
                     QStringLiteral("Failed to open Bootloader WinUSB interface: %1").arg(openErr));
@@ -1570,22 +1571,11 @@ private:
         return ProgrammerProtocol::mwCrc32(m_transport, chip.addrBits, chip.org16Bit, startUnit,
                                            units, crcOut, &errOut);
     }
-    static bool matchesTarget(const UsbDeviceInfo &candidate, const UsbDeviceInfo &ref)
+    static bool matchesTarget(const UsbDeviceInfo &candidate,
+                              const UsbDeviceInfo &ref,
+                              bool allowReenumeration = false)
     {
-        if (!ref.winDevicePath.isEmpty() && !candidate.winDevicePath.isEmpty())
-        {
-            return candidate.winDevicePath.compare(ref.winDevicePath, Qt::CaseInsensitive) == 0;
-        }
-        if (!ref.serialNumber.isEmpty() && !ref.isLegacyBoard &&
-            !candidate.serialNumber.isEmpty() && !candidate.isLegacyBoard)
-        {
-            return candidate.serialNumber == ref.serialNumber;
-        }
-        if (!ref.portPath.isEmpty() && !candidate.portPath.isEmpty())
-        {
-            return candidate.busNumber == ref.busNumber && candidate.portPath == ref.portPath;
-        }
-        return candidate.vid == ref.vid && candidate.pid == ref.pid;
+        return DeviceManager::matchesUsbTarget(candidate, ref, allowReenumeration);
     }
 
     bool waitForReenumerationAndOpen(const UsbDeviceInfo &ref,
@@ -1597,16 +1587,24 @@ private:
         QThread::msleep(250);
         QString lastErr = QStringLiteral("Timed out waiting for USB re-enumeration");
         int lastLibErr = 0;
+        int lastSeenCount = 0;
 
         QElapsedTimer timer;
         timer.start();
         while (timer.elapsed() < timeoutMs)
         {
             const QVector<UsbDeviceInfo> devs = m_transport.enumerateDevices();
+            lastSeenCount = devs.size();
             for (const UsbDeviceInfo &d : devs)
             {
-                if (d.isBootloader != expectBootloader || !matchesTarget(d, ref))
+                if (d.isBootloader != expectBootloader || !matchesTarget(d, ref, true))
                 {
+                    continue;
+                }
+                if (d.permissionDenied && !d.diagnosticDetail.isEmpty())
+                {
+                    lastLibErr = d.lastLibusbError;
+                    lastErr = d.diagnosticDetail;
                     continue;
                 }
                 if (d.lastLibusbError != 0 && d.lastLibusbError != -3 && d.lastLibusbError != -12)
@@ -1620,7 +1618,16 @@ private:
                 int libErr = 0;
                 if (m_transport.open(d, &openErr, &libErr))
                 {
-                    updateDeviceInfo(m_transport.openedDeviceInfo());
+                    const UsbDeviceInfo opened = m_transport.openedDeviceInfo();
+                    updateDeviceInfo(opened);
+                    AppLog::instance().info(
+                        QStringLiteral("USB"),
+                        QStringLiteral("Re-enumerated into %1 mode (UID=%2, bcdDevice=0x%3).")
+                            .arg(opened.isBootloader ? QStringLiteral("Bootloader")
+                                                     : QStringLiteral("App"),
+                                 opened.serialNumber.isEmpty() ? QStringLiteral("unknown")
+                                                               : opened.serialNumber)
+                            .arg(opened.bcdDevice, 4, 16, QLatin1Char('0')));
                     return true;
                 }
                 lastErr = openErr;
@@ -1628,6 +1635,14 @@ private:
             }
             QThread::msleep(150);
         }
+
+        AppLog::instance().warning(
+            QStringLiteral("USB"),
+            QStringLiteral("Timed out waiting for %1 USB re-enumeration after %2 ms (seen=%3, lastErr=%4).")
+                .arg(expectBootloader ? QStringLiteral("Bootloader") : QStringLiteral("App"))
+                .arg(timeoutMs)
+                .arg(lastSeenCount)
+                .arg(lastErr));
 
         if (lastErrOut)
         {
@@ -1832,6 +1847,27 @@ void DeviceManager::registerMetaTypes()
     qRegisterMetaType<FirmwareImage>("CherryLink::FirmwareImage");
     qRegisterMetaType<ChipEntry>("CherryLink::ChipEntry");
     qRegisterMetaType<ProgrammerProtocol::SfdpInfo>("CherryLink::ProgrammerProtocol::SfdpInfo");
+}
+
+bool DeviceManager::matchesUsbTarget(const UsbDeviceInfo &candidate,
+                                     const UsbDeviceInfo &ref,
+                                     bool allowReenumeration)
+{
+    if (!allowReenumeration && candidate.isBootloader == ref.isBootloader &&
+        !ref.winDevicePath.isEmpty() && !candidate.winDevicePath.isEmpty())
+    {
+        return candidate.winDevicePath.compare(ref.winDevicePath, Qt::CaseInsensitive) == 0;
+    }
+    if (!ref.serialNumber.isEmpty() && !ref.isLegacyBoard &&
+        !candidate.serialNumber.isEmpty() && !candidate.isLegacyBoard)
+    {
+        return candidate.serialNumber.compare(ref.serialNumber, Qt::CaseInsensitive) == 0;
+    }
+    if (!ref.portPath.isEmpty() && !candidate.portPath.isEmpty())
+    {
+        return candidate.busNumber == ref.busNumber && candidate.portPath == ref.portPath;
+    }
+    return candidate.vid == ref.vid && candidate.pid == ref.pid;
 }
 
 DeviceManager::DeviceManager(QObject *parent)
