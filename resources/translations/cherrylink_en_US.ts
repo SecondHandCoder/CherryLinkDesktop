@@ -63,7 +63,7 @@
     <message><source>Import IAR (.board/.out)</source><translation>Import IAR (.board/.out)</translation></message>
     <message><source>No algorithm selected — Stage 6 will load Keil/IAR flash algorithms.</source><translation>No algorithm selected — Stage 6 will load Keil/IAR flash algorithms.</translation></message>
     <message><source>Firmware &amp; Flash Operations</source><translation>Firmware &amp; Flash Operations</translation></message>
-    <message><source>Select firmware (.bin / .hex / .elf)...</source><translation>Select firmware (.bin / .hex / .elf)...</translation></message>
+    <message><source>Select or drop firmware (.bin / .hex / .srec / .s19 / .elf)...</source><translation>Select or drop firmware (.bin / .hex / .srec / .s19 / .elf)...</translation></message>
     <message><source>Browse...</source><translation>Browse...</translation></message>
     <message><source>Base Addr:</source><translation>Base Addr:</translation></message>
     <message><source>Full Erase</source><translation>Full Erase</translation></message>
@@ -97,7 +97,7 @@
     <message><source>Importing IAR algorithm...</source><translation>Importing IAR algorithm...</translation></message>
     <message><source>Imported %1 IAR loader entry(s).</source><translation>Imported %1 IAR loader entry(s).</translation></message>
     <message><source>Select Target Firmware</source><translation>Select Target Firmware</translation></message>
-    <message><source>Firmware Files (*.bin *.hex *.elf *.axf);;All Files (*.*)</source><translation>Firmware Files (*.bin *.hex *.elf *.axf);;All Files (*.*)</translation></message>
+    <message><source>Firmware Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot *.elf *.axf *.out);;Intel HEX (*.hex *.ihex *.ihx);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;ELF / AXF (*.elf *.axf *.out);;Binary (*.bin);;All Files (*.*)</source><translation>Firmware Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot *.elf *.axf *.out);;Intel HEX (*.hex *.ihex *.ihx);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;ELF / AXF (*.elf *.axf *.out);;Binary (*.bin);;All Files (*.*)</translation></message>
     <message><source>Selected firmware: %1</source><translation>Selected firmware: %1</translation></message>
     <message><source>Confirm Full Erase</source><translation>Confirm Full Erase</translation></message>
     <message><source>Erase entire target Flash memory on %1?</source><translation>Erase entire target Flash memory on %1?</translation></message>
@@ -159,11 +159,11 @@
     <message><source>Fill 0xFF</source><translation>Fill 0xFF</translation></message>
     <message><source>Probing...</source><translation>Probing...</translation></message>
     <message><source>Load Firmware / EEPROM Image</source><translation>Load Firmware / EEPROM Image</translation></message>
-    <message><source>Binary &amp; Intel HEX (*.bin *.hex);;All Files (*.*)</source><translation>Binary &amp; Intel HEX (*.bin *.hex);;All Files (*.*)</translation></message>
+    <message><source>Firmware &amp; Image Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot);;Binary (*.bin);;Intel HEX (*.hex *.ihex *.ihx);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;All Files (*.*)</source><translation>Firmware &amp; Image Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot);;Binary (*.bin);;Intel HEX (*.hex *.ihex *.ihx);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;All Files (*.*)</translation></message>
     <message><source>Load Failed</source><translation>Load Failed</translation></message>
     <message><source>Loaded %1 (%2 bytes)</source><translation>Loaded %1 (%2 bytes)</translation></message>
     <message><source>Save Buffer to File</source><translation>Save Buffer to File</translation></message>
-    <message><source>Binary File (*.bin);;Intel HEX (*.hex);;All Files (*.*)</source><translation>Binary File (*.bin);;Intel HEX (*.hex);;All Files (*.*)</translation></message>
+    <message><source>Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;Motorola S19 (*.s19);;All Files (*.*)</source><translation>Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;Motorola S19 (*.s19);;All Files (*.*)</translation></message>
     <message><source>Save Failed</source><translation>Save Failed</translation></message>
     <message><source>Saved to %1</source><translation>Saved to %1</translation></message>
     <message><source>Confirm Chip Erase</source><translation>Confirm Chip Erase</translation></message>
@@ -322,6 +322,8 @@
 <context>
     <name>CherryLink::HexEditorWidget</name>
     <message><source>Fill Selection...</source><translation>Fill Selection...</translation></message>
+    <message><source>No flash buffer loaded. Drop a file here to load.</source><translation>No flash buffer loaded. Drop a file here to load.</translation></message>
+    <message><source>Drop file to load</source><translation>Drop file to load</translation></message>
 </context>
 <context>
     <name>CherryLink::FlashPage</name>
@@ -373,7 +375,7 @@
     <message><source>Imported %1 J-Flash target(s) successfully.</source><translation>Imported %1 J-Flash target(s) successfully.</translation></message>
     <message><source>Full Chip Erase</source><translation>Full Chip Erase</translation></message>
     <message><source>Read</source><translation>Read</translation></message>
-    <message><source>Binary File (*.bin);;Intel HEX (*.hex);;All Files (*.*)</source><translation>Binary File (*.bin);;Intel HEX (*.hex);;All Files (*.*)</translation></message>
+    <message><source>Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;Motorola S19 (*.s19);;All Files (*.*)</source><translation>Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;Motorola S19 (*.s19);;All Files (*.*)</translation></message>
     <message><source>Save Failed</source><translation>Save Failed</translation></message>
     <message><source>Program Erase:</source><translation>Program Erase:</translation></message>
     <message><source>Loaded File Data</source><translation>Loaded File Data</translation></message>

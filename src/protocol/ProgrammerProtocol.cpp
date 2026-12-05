@@ -2,6 +2,7 @@
 
 #include "transport/UsbBulkTransport.h"
 
+#include <QThread>
 #include <cstring>
 
 namespace CherryLink
@@ -427,6 +428,32 @@ bool ProgrammerProtocol::spiXfer(UsbBulkTransport &transport, bool keepCs, const
     return true;
 }
 
+bool ProgrammerProtocol::spiRecoverAndWake(UsbBulkTransport &transport, QString *errorOut)
+{
+    QByteArray rx;
+    // Exit continuous read / Winbond & GigaDevice QPI mode (4 bytes of 0xFF)
+    if (!spiXfer(transport, false, QByteArray(4, static_cast<char>(0xFF)), 0, rx, errorOut))
+    {
+        return false;
+    }
+    // Exit Macronix/GigaDevice QPI mode (0xF5) and Release from Deep Power-Down (0xAB)
+    (void)spiXfer(transport, false, QByteArray(1, static_cast<char>(0xF5)), 0, rx, nullptr);
+    (void)spiXfer(transport, false, QByteArray(1, static_cast<char>(0xAB)), 0, rx, nullptr);
+    QThread::msleep(1);
+
+    // Software Reset sequence: Enable Reset (0x66) + Reset Device (0x99), wait tRST
+    if (!spiXfer(transport, false, QByteArray(1, static_cast<char>(0x66)), 0, rx, errorOut))
+    {
+        return false;
+    }
+    if (!spiXfer(transport, false, QByteArray(1, static_cast<char>(0x99)), 0, rx, errorOut))
+    {
+        return false;
+    }
+    QThread::msleep(15);
+    return true;
+}
+
 bool ProgrammerProtocol::spiReadJedecId(UsbBulkTransport &transport, uint32_t &jedecIdOut,
                                         QString *errorOut)
 {
@@ -449,9 +476,53 @@ bool ProgrammerProtocol::spiReadJedecId(UsbBulkTransport &transport, uint32_t &j
     return true;
 }
 
+bool ProgrammerProtocol::spiReadRems(UsbBulkTransport &transport, uint16_t &remsOut,
+                                     QString *errorOut)
+{
+    QByteArray tx(4, '\0');
+    tx[0] = static_cast<char>(0x90U);
+    QByteArray rx;
+    if (!spiXfer(transport, false, tx, 2, rx, errorOut))
+    {
+        return false;
+    }
+    if (rx.size() < 2)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Short REMS response");
+        }
+        return false;
+    }
+    remsOut = (static_cast<uint16_t>(static_cast<uint8_t>(rx[0])) << 8) |
+              static_cast<uint16_t>(static_cast<uint8_t>(rx[1]));
+    return true;
+}
+
+bool ProgrammerProtocol::spiReadStatusReg(UsbBulkTransport &transport, uint8_t cmd, uint8_t &srOut,
+                                          QString *errorOut)
+{
+    QByteArray rx;
+    if (!spiXfer(transport, false, QByteArray(1, static_cast<char>(cmd)), 1, rx, errorOut))
+    {
+        return false;
+    }
+    if (rx.isEmpty())
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Short status register response");
+        }
+        return false;
+    }
+    srOut = static_cast<uint8_t>(rx[0]);
+    return true;
+}
+
 namespace
 {
-int findBfptHeaderOffset(const QByteArray &headerBlock)
+int findSfdpParamHeaderOffset(const QByteArray &headerBlock, uint8_t targetIdLsb,
+                              uint8_t targetIdMsb)
 {
     if (headerBlock.size() < 16)
     {
@@ -468,11 +539,11 @@ int findBfptHeaderOffset(const QByteArray &headerBlock)
         }
         const uint8_t idLsb = static_cast<uint8_t>(headerBlock[off]);
         const uint8_t idMsb = static_cast<uint8_t>(headerBlock[off + 7]);
-        if (idLsb == 0x00U && idMsb == 0xFFU)
+        if (idLsb == targetIdLsb && idMsb == targetIdMsb)
         {
             return off;
         }
-        if (fallbackOff < 0 && idLsb == 0x00U)
+        if (fallbackOff < 0 && targetIdLsb == 0x00U && idLsb == 0x00U)
         {
             fallbackOff = off;
         }
@@ -484,7 +555,8 @@ int findBfptHeaderOffset(const QByteArray &headerBlock)
 bool ProgrammerProtocol::parseSfdpTables(const QByteArray &headerAndParamHeaders,
                                          const QByteArray &bfptData,
                                          SfdpInfo &outInfo,
-                                         QString *errorOut)
+                                         QString *errorOut,
+                                         const QByteArray &fourBaitData)
 {
     outInfo = SfdpInfo{};
     auto fail = [errorOut](const QString &msg) -> bool {
@@ -508,7 +580,7 @@ bool ProgrammerProtocol::parseSfdpTables(const QByteArray &headerAndParamHeaders
     outInfo.minorRev = static_cast<uint8_t>(headerAndParamHeaders[4]);
     outInfo.majorRev = static_cast<uint8_t>(headerAndParamHeaders[5]);
 
-    const int bfptHdrOffset = findBfptHeaderOffset(headerAndParamHeaders);
+    const int bfptHdrOffset = findSfdpParamHeaderOffset(headerAndParamHeaders, 0x00U, 0xFFU);
     if (bfptHdrOffset < 0)
     {
         return fail(QStringLiteral("JESD216 Basic Flash Parameter Table header not found"));
@@ -530,14 +602,14 @@ bool ProgrammerProtocol::parseSfdpTables(const QByteArray &headerAndParamHeaders
     else
     {
         const uint32_t exp = dw1 & 0x7FFFFFFFU;
-        if (exp < 10U || exp > 31U)
+        if (exp < 10U || exp > 32U)
         {
             return fail(QStringLiteral("Invalid SFDP exponential density"));
         }
         capBytes = 1ULL << (exp - 3U);
     }
 
-    if (capBytes < 1024ULL || capBytes > 256ULL * 1024ULL * 1024ULL)
+    if (capBytes < 1024ULL || capBytes > 512ULL * 1024ULL * 1024ULL)
     {
         return fail(QStringLiteral("SFDP capacity out of supported range"));
     }
@@ -549,10 +621,13 @@ bool ProgrammerProtocol::parseSfdpTables(const QByteArray &headerAndParamHeaders
 
     uint32_t minEraseSz = 0xFFFFFFFFU;
     uint8_t minEraseOp = 0U;
+    int minEraseIdx = -1;
     uint32_t blkEraseSz = 0U;
     uint8_t blkEraseOp = 0U;
+    int blkEraseIdx = -1;
     uint32_t maxEraseSz = 0U;
     uint8_t maxEraseOp = 0U;
+    int maxEraseIdx = -1;
 
     for (int idx = 0; idx < 4; ++idx)
     {
@@ -566,24 +641,29 @@ bool ProgrammerProtocol::parseSfdpTables(const QByteArray &headerAndParamHeaders
             {
                 minEraseSz = sz;
                 minEraseOp = opcode;
+                minEraseIdx = idx;
             }
             if (sz <= 65536U && sz > blkEraseSz)
             {
                 blkEraseSz = sz;
                 blkEraseOp = opcode;
+                blkEraseIdx = idx;
             }
             if (sz > maxEraseSz)
             {
                 maxEraseSz = sz;
                 maxEraseOp = opcode;
+                maxEraseIdx = idx;
             }
         }
     }
 
+    int chosenSectorIdx = -1;
     if (minEraseOp != 0U)
     {
         outInfo.sectorSize = minEraseSz;
         outInfo.sectorEraseOp = minEraseOp;
+        chosenSectorIdx = minEraseIdx;
     }
     else if ((dw0 & 0x03U) == 0x01U)
     {
@@ -591,15 +671,18 @@ bool ProgrammerProtocol::parseSfdpTables(const QByteArray &headerAndParamHeaders
         outInfo.sectorEraseOp = static_cast<uint8_t>((dw0 >> 8) & 0xFFU);
     }
 
+    int chosenBlockIdx = -1;
     if (blkEraseOp != 0U)
     {
         outInfo.blockSize = blkEraseSz;
         outInfo.blockEraseOp = blkEraseOp;
+        chosenBlockIdx = blkEraseIdx;
     }
     else if (maxEraseOp != 0U)
     {
         outInfo.blockSize = maxEraseSz;
         outInfo.blockEraseOp = maxEraseOp;
+        chosenBlockIdx = maxEraseIdx;
     }
 
     if (bfptData.size() >= 44)
@@ -609,6 +692,38 @@ bool ProgrammerProtocol::parseSfdpTables(const QByteArray &headerAndParamHeaders
         if (pageExp >= 4U && pageExp <= 12U)
         {
             outInfo.pageSize = static_cast<uint16_t>(1U << pageExp);
+        }
+    }
+
+    if (fourBaitData.size() >= 8)
+    {
+        const uint32_t fbDw0 = readU32Le(fourBaitData, 0);
+        const uint32_t fbDw1 = readU32Le(fourBaitData, 4);
+        outInfo.has4Bait = true;
+        outInfo.supportsNative4BRead = (fbDw0 & (1U << 0)) != 0U;
+        outInfo.read4BOp = 0x13U;
+        outInfo.supportsNative4BProg = (fbDw0 & (1U << 6)) != 0U;
+        outInfo.prog4BOp = 0x12U;
+
+        if (chosenSectorIdx >= 0 && chosenSectorIdx < 4 &&
+            (fbDw0 & (1U << (9 + chosenSectorIdx))) != 0U)
+        {
+            const uint8_t op = static_cast<uint8_t>((fbDw1 >> (chosenSectorIdx * 8)) & 0xFFU);
+            if (op != 0x00U && op != 0xFFU)
+            {
+                outInfo.supportsNative4BSectorErase = true;
+                outInfo.sectorErase4BOp = op;
+            }
+        }
+        if (chosenBlockIdx >= 0 && chosenBlockIdx < 4 &&
+            (fbDw0 & (1U << (9 + chosenBlockIdx))) != 0U)
+        {
+            const uint8_t op = static_cast<uint8_t>((fbDw1 >> (chosenBlockIdx * 8)) & 0xFFU);
+            if (op != 0x00U && op != 0xFFU)
+            {
+                outInfo.supportsNative4BBlockErase = true;
+                outInfo.blockErase4BOp = op;
+            }
         }
     }
 
@@ -678,7 +793,7 @@ bool ProgrammerProtocol::spiReadSfdp(UsbBulkTransport &transport, SfdpInfo &outI
     }
 
     const QByteArray headerBlock = sfdpHeader + paramHeaders;
-    const int bfptOff = findBfptHeaderOffset(headerBlock);
+    const int bfptOff = findSfdpParamHeaderOffset(headerBlock, 0x00U, 0xFFU);
     if (bfptOff < 0)
     {
         if (errorOut)
@@ -699,7 +814,18 @@ bool ProgrammerProtocol::spiReadSfdp(UsbBulkTransport &transport, SfdpInfo &outI
         return false;
     }
 
-    return parseSfdpTables(headerBlock, bfptData, outInfo, errorOut);
+    QByteArray fourBaitData;
+    const int fourBaitOff = findSfdpParamHeaderOffset(headerBlock, 0x84U, 0xFFU);
+    if (fourBaitOff >= 0 && static_cast<uint8_t>(headerBlock[fourBaitOff + 3]) >= 2U)
+    {
+        const uint32_t fbPtr =
+            static_cast<uint32_t>(static_cast<uint8_t>(headerBlock[fourBaitOff + 4])) |
+            (static_cast<uint32_t>(static_cast<uint8_t>(headerBlock[fourBaitOff + 5])) << 8) |
+            (static_cast<uint32_t>(static_cast<uint8_t>(headerBlock[fourBaitOff + 6])) << 16);
+        (void)readSfdpRange(fbPtr, 8U, fourBaitData, nullptr);
+    }
+
+    return parseSfdpTables(headerBlock, bfptData, outInfo, errorOut, fourBaitData);
 }
 
 bool ProgrammerProtocol::spiEnter4ByteMode(UsbBulkTransport &transport, bool enter,
@@ -967,13 +1093,21 @@ bool ProgrammerProtocol::spiErase(UsbBulkTransport &transport, uint8_t eraseOp, 
     return checkProgReplyHeader(resp, SubSpiErase, 3, errorOut);
 }
 
+int ProgrammerProtocol::calcSpiCrcTimeoutMs(uint32_t totalLen, uint32_t clkHz)
+{
+    const uint32_t safeClk = qMax<uint32_t>(clkHz, 100000U);
+    // Conservative 2x margin (16 SPI clocks per byte) + 15 s USB/overhead budget, clamped to [15s, 600s]
+    const double estMs = (static_cast<double>(totalLen) * 16.0 * 1000.0) / static_cast<double>(safeClk);
+    return static_cast<int>(qBound<double>(15000.0, estMs + 15000.0, 600000.0));
+}
+
 bool ProgrammerProtocol::spiCrc32(UsbBulkTransport &transport, uint8_t readOp, uint8_t addrBytes,
                                   uint8_t dummyBytes, uint32_t addr, uint32_t totalLen,
-                                  uint32_t &crcOut, QString *errorOut)
+                                  uint32_t &crcOut, QString *errorOut, int timeoutMs)
 {
     const QByteArray req = buildSpiCrc32Req(readOp, addrBytes, dummyBytes, addr, totalLen);
     QByteArray resp;
-    if (!transport.transferPacket(req, resp, 60000, errorOut))
+    if (!transport.transferPacket(req, resp, qMax(timeoutMs, 15000), errorOut))
     {
         return false;
     }

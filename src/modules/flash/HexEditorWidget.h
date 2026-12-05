@@ -25,6 +25,9 @@ public:
     void setBaseAddress(uint64_t baseAddress);
     uint64_t baseAddress() const { return m_baseAddress; }
 
+    void setFileDropEnabled(bool enabled);
+    bool isFileDropEnabled() const { return m_fileDropEnabled; }
+
     void refreshFromDocument();
     void gotoOffset(uint32_t offset);
     void selectRange(uint32_t startOffset, uint32_t length);
@@ -44,6 +47,7 @@ signals:
     void documentEdited();
     void gotoAddressRequested();
     void fillSelectionRequested(uint32_t startOffset, uint32_t endOffset);
+    void fileDropped(const QString &filePath);
 
 protected:
     bool event(QEvent *e) override;
@@ -54,6 +58,10 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 
 private:
     enum class ActivePane
@@ -75,6 +83,8 @@ private:
 
     HexDocument *m_doc = nullptr;
     bool m_readOnly = true;
+    bool m_fileDropEnabled = false;
+    bool m_dragHovering = false;
     uint64_t m_baseAddress = 0ULL;
     QFont m_font;
     int m_charW = 8;

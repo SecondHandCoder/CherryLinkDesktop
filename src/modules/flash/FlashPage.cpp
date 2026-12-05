@@ -9,6 +9,9 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -19,9 +22,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStyle>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace CherryLink
@@ -29,6 +34,27 @@ namespace CherryLink
 namespace
 {
 constexpr uint32_t kDefaultBufferFallbackSize = 4096U;
+
+QString firstDroppedFile(const QMimeData *mime)
+{
+    if (!mime || !mime->hasUrls())
+    {
+        return QString();
+    }
+    const QList<QUrl> urls = mime->urls();
+    for (const QUrl &url : urls)
+    {
+        if (url.isLocalFile())
+        {
+            const QString local = url.toLocalFile();
+            if (QFileInfo(local).isFile())
+            {
+                return local;
+            }
+        }
+    }
+    return QString();
+}
 } // namespace
 
 FlashPage::FlashPage(QWidget *parent)
@@ -230,9 +256,12 @@ FlashPage::FlashPage(QWidget *parent)
     // Row 4: Virtual-scroll 32MB+ QPainter Hex Editor
     m_hexFrame = new QFrame(m_editorCard);
     m_hexFrame->setObjectName(QStringLiteral("TerminalFrame"));
+    m_hexFrame->setAcceptDrops(true);
+    m_hexFrame->installEventFilter(this);
     auto *hexFrameLayout = new QVBoxLayout(m_hexFrame);
     hexFrameLayout->setContentsMargins(1, 1, 1, 1);
     m_hexEditor = new HexEditorWidget(m_doc.get(), m_hexFrame);
+    m_hexEditor->setFileDropEnabled(true);
     hexFrameLayout->addWidget(m_hexEditor, 1);
     cardLayout->addWidget(m_hexFrame, 1);
 
@@ -311,6 +340,7 @@ FlashPage::FlashPage(QWidget *parent)
         m_gotoEdit->setFocus();
         m_gotoEdit->selectAll();
     });
+    connect(m_hexEditor, &HexEditorWidget::fileDropped, this, &FlashPage::loadBufferFromFile);
 
     // Wiring DeviceManager signals
     auto &dm = DeviceManager::instance();
@@ -507,6 +537,7 @@ void FlashPage::setLocked(bool locked)
     m_undoBtn->setEnabled(editable && m_doc->canUndo());
     m_redoBtn->setEnabled(editable && m_doc->canRedo());
     m_hexEditor->setEnabled(controlsEnabled);
+    m_hexEditor->setFileDropEnabled(controlsEnabled);
     m_abortBtn->setEnabled(m_flashOpRunning);
 }
 
@@ -523,6 +554,44 @@ void FlashPage::changeEvent(QEvent *event)
         retranslateUi();
     }
     QWidget::changeEvent(event);
+}
+
+bool FlashPage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_hexFrame && event)
+    {
+        const bool canDrop = !m_globalLocked && !m_flashOpRunning;
+        if (event->type() == QEvent::DragEnter)
+        {
+            auto *de = static_cast<QDragEnterEvent *>(event);
+            if (canDrop && !firstDroppedFile(de->mimeData()).isEmpty())
+            {
+                de->acceptProposedAction();
+                return true;
+            }
+        }
+        else if (event->type() == QEvent::DragMove)
+        {
+            auto *de = static_cast<QDragMoveEvent *>(event);
+            if (canDrop && !firstDroppedFile(de->mimeData()).isEmpty())
+            {
+                de->acceptProposedAction();
+                return true;
+            }
+        }
+        else if (event->type() == QEvent::Drop)
+        {
+            auto *de = static_cast<QDropEvent *>(event);
+            const QString dropped = firstDroppedFile(de->mimeData());
+            if (canDrop && !dropped.isEmpty())
+            {
+                de->acceptProposedAction();
+                loadBufferFromFile(dropped);
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void FlashPage::retranslateUi()
@@ -898,14 +967,9 @@ void FlashPage::onIdentifyClicked()
     DeviceManager::instance().runFlashIdentify(chip, currentClockHz());
 }
 
-void FlashPage::onLoadFileClicked()
+void FlashPage::loadBufferFromFile(const QString &path)
 {
-    const QString path = QFileDialog::getOpenFileName(
-        this,
-        tr("Load Firmware / EEPROM Image"),
-        QString(),
-        tr("Binary & Intel HEX (*.bin *.hex);;All Files (*.*)"));
-    if (path.isEmpty())
+    if (path.isEmpty() || !QFileInfo(path).isFile() || m_globalLocked || m_flashOpRunning)
     {
         return;
     }
@@ -944,20 +1008,60 @@ void FlashPage::onLoadFileClicked()
     setLocked(m_globalLocked);
 }
 
+void FlashPage::onLoadFileClicked()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        tr("Load Firmware / EEPROM Image"),
+        QString(),
+        tr("Firmware & Image Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot);;"
+           "Binary (*.bin);;"
+           "Intel HEX (*.hex *.ihex *.ihx);;"
+           "Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;"
+           "All Files (*.*)"));
+    if (path.isEmpty())
+    {
+        return;
+    }
+    loadBufferFromFile(path);
+}
+
 void FlashPage::onSaveFileClicked()
 {
     if (m_doc->isEmpty())
     {
         return;
     }
-    const QString path = QFileDialog::getSaveFileName(
+    QString selectedFilter;
+    QString path = QFileDialog::getSaveFileName(
         this,
         tr("Save Buffer to File"),
         QStringLiteral("flash_dump.bin"),
-        tr("Binary File (*.bin);;Intel HEX (*.hex);;All Files (*.*)"));
+        tr("Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;"
+           "Motorola S19 (*.s19);;All Files (*.*)"),
+        &selectedFilter);
     if (path.isEmpty())
     {
         return;
+    }
+    if (QFileInfo(path).suffix().isEmpty())
+    {
+        if (selectedFilter.contains(QStringLiteral("(*.s19)")))
+        {
+            path += QStringLiteral(".s19");
+        }
+        else if (selectedFilter.contains(QStringLiteral("*.srec")))
+        {
+            path += QStringLiteral(".srec");
+        }
+        else if (selectedFilter.contains(QStringLiteral("*.hex")))
+        {
+            path += QStringLiteral(".hex");
+        }
+        else if (selectedFilter.contains(QStringLiteral("*.bin")))
+        {
+            path += QStringLiteral(".bin");
+        }
     }
     QString err;
     if (!m_doc->saveToFile(path, &err, m_bufferBaseAddr))

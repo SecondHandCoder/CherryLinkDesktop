@@ -13,6 +13,9 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QEvent>
 #include <QFile>
 #include <QFileDialog>
@@ -25,12 +28,14 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace CherryLink
@@ -45,6 +50,27 @@ qint64 jsonToInt64(const QJsonValue &val, qint64 defaultValue = 0)
 #else
     return val.isDouble() ? static_cast<qint64>(val.toDouble()) : defaultValue;
 #endif
+}
+
+QString firstDroppedFile(const QMimeData *mime)
+{
+    if (!mime || !mime->hasUrls())
+    {
+        return QString();
+    }
+    const QList<QUrl> urls = mime->urls();
+    for (const QUrl &url : urls)
+    {
+        if (url.isLocalFile())
+        {
+            const QString local = url.toLocalFile();
+            if (QFileInfo(local).isFile())
+            {
+                return local;
+            }
+        }
+    }
+    return QString();
 }
 
 } // namespace
@@ -205,25 +231,31 @@ DapPage::DapPage(QWidget *parent)
     m_dataSplitter = new QSplitter(Qt::Horizontal, m_mainVertSplitter);
 
     // Left Pane: Loaded File Data
-    auto *filePane = new QFrame(m_dataSplitter);
-    filePane->setObjectName(QStringLiteral("TerminalFrame"));
-    auto *filePaneLayout = new QVBoxLayout(filePane);
+    m_filePane = new QFrame(m_dataSplitter);
+    m_filePane->setObjectName(QStringLiteral("TerminalFrame"));
+    m_filePane->setAcceptDrops(true);
+    m_filePane->installEventFilter(this);
+    auto *filePaneLayout = new QVBoxLayout(m_filePane);
     filePaneLayout->setContentsMargins(8, 6, 8, 6);
     filePaneLayout->setSpacing(4);
     auto *fileHdr = new QHBoxLayout();
     fileHdr->setSpacing(8);
-    m_filePaneTitle = new QLabel(filePane);
+    m_filePaneTitle = new QLabel(m_filePane);
     m_filePaneTitle->setStyleSheet(QStringLiteral("font-weight: 600;"));
-    m_filePaneMeta = new QLabel(filePane);
+    m_filePaneMeta = new QLabel(m_filePane);
     m_filePaneMeta->setObjectName(QStringLiteral("MutedLabel"));
     fileHdr->addWidget(m_filePaneTitle);
     fileHdr->addWidget(m_filePaneMeta, 1);
     filePaneLayout->addLayout(fileHdr);
-    m_fileHexView = new HexEditorWidget(m_fileDoc.get(), filePane);
+    m_fileHexView = new HexEditorWidget(m_fileDoc.get(), m_filePane);
     m_fileHexView->setReadOnly(true);
+    m_fileHexView->setFileDropEnabled(true);
     m_fileHexView->setBaseAddress(m_fileBaseAddr);
     m_fileHexView->setMinimumHeight(145);
     filePaneLayout->addWidget(m_fileHexView, 1);
+
+    m_fwPathEdit->setAcceptDrops(true);
+    m_fwPathEdit->installEventFilter(this);
 
     // Right Pane: Chip Readout Data
     auto *chipPane = new QFrame(m_dataSplitter);
@@ -249,7 +281,7 @@ DapPage::DapPage(QWidget *parent)
     m_chipHexView->setMinimumHeight(145);
     chipPaneLayout->addWidget(m_chipHexView, 1);
 
-    m_dataSplitter->addWidget(filePane);
+    m_dataSplitter->addWidget(m_filePane);
     m_dataSplitter->addWidget(chipPane);
     m_dataSplitter->setStretchFactor(0, 1);
     m_dataSplitter->setStretchFactor(1, 1);
@@ -295,6 +327,7 @@ DapPage::DapPage(QWidget *parent)
     connect(m_importIarBtn, &QPushButton::clicked, this, &DapPage::onImportIarClicked);
     connect(m_importJflashBtn, &QPushButton::clicked, this, &DapPage::onImportJflashClicked);
     connect(m_browseFwBtn, &QPushButton::clicked, this, &DapPage::onBrowseFirmwareClicked);
+    connect(m_fileHexView, &HexEditorWidget::fileDropped, this, &DapPage::loadFirmwareFile);
     connect(m_fullEraseBtn, &QPushButton::clicked, this, &DapPage::onFullEraseClicked);
     connect(m_sectorEraseBtn, &QPushButton::clicked, this, &DapPage::onSectorEraseClicked);
     connect(m_programBtn, &QPushButton::clicked, this, &DapPage::onProgramClicked);
@@ -402,6 +435,7 @@ void DapPage::updateControlStates()
 
     m_fwPathEdit->setEnabled(interactive);
     m_browseFwBtn->setEnabled(interactive);
+    m_fileHexView->setFileDropEnabled(interactive);
     m_baseAddrEdit->setEnabled(interactive);
     m_eraseModeCombo->setEnabled(interactive);
     m_verifyAfterCheck->setEnabled(interactive);
@@ -464,7 +498,8 @@ void DapPage::retranslateUi()
     }
 
     m_opsGroup->setTitle(tr("Firmware & Flash Operations"));
-    m_fwPathEdit->setPlaceholderText(tr("Select firmware (.bin / .hex / .elf)..."));
+    m_fwPathEdit->setPlaceholderText(
+        tr("Select or drop firmware (.bin / .hex / .srec / .s19 / .elf)..."));
     m_browseFwBtn->setText(tr("Browse..."));
     m_baseAddrLabel->setText(tr("Base Addr:"));
     m_eraseModeLabel->setText(tr("Program Erase:"));
@@ -831,18 +866,73 @@ void DapPage::onImportJflashClicked()
                            });
 }
 
+bool DapPage::eventFilter(QObject *watched, QEvent *event)
+{
+    if ((watched == m_filePane || watched == m_fwPathEdit) && event)
+    {
+        const bool canDrop = m_browseFwBtn && m_browseFwBtn->isEnabled();
+        if (event->type() == QEvent::DragEnter)
+        {
+            auto *de = static_cast<QDragEnterEvent *>(event);
+            if (canDrop && !firstDroppedFile(de->mimeData()).isEmpty())
+            {
+                de->acceptProposedAction();
+                return true;
+            }
+        }
+        else if (event->type() == QEvent::DragMove)
+        {
+            auto *de = static_cast<QDragMoveEvent *>(event);
+            if (canDrop && !firstDroppedFile(de->mimeData()).isEmpty())
+            {
+                de->acceptProposedAction();
+                return true;
+            }
+        }
+        else if (event->type() == QEvent::Drop)
+        {
+            auto *de = static_cast<QDropEvent *>(event);
+            const QString dropped = firstDroppedFile(de->mimeData());
+            if (canDrop && !dropped.isEmpty())
+            {
+                de->acceptProposedAction();
+                loadFirmwareFile(dropped);
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void DapPage::loadFirmwareFile(const QString &path)
+{
+    if (path.isEmpty() || !QFileInfo(path).isFile())
+    {
+        return;
+    }
+    if (m_dapOpRunning || (m_globalLocked && !m_targetConnected))
+    {
+        return;
+    }
+    m_fwPathEdit->setText(path);
+    appendLogLine(tr("Selected firmware: %1").arg(path));
+    loadFirmwarePreview(path);
+}
+
 void DapPage::onBrowseFirmwareClicked()
 {
     const QString path = QFileDialog::getOpenFileName(
         this,
         tr("Select Target Firmware"),
         QString(),
-        tr("Firmware Files (*.bin *.hex *.elf *.axf);;All Files (*.*)"));
+        tr("Firmware Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot *.elf *.axf *.out);;"
+           "Intel HEX (*.hex *.ihex *.ihx);;"
+           "Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;"
+           "ELF / AXF (*.elf *.axf *.out);;"
+           "Binary (*.bin);;All Files (*.*)"));
     if (!path.isEmpty())
     {
-        m_fwPathEdit->setText(path);
-        appendLogLine(tr("Selected firmware: %1").arg(path));
-        loadFirmwarePreview(path);
+        loadFirmwareFile(path);
     }
 }
 
@@ -1162,14 +1252,36 @@ void DapPage::onSaveReadoutClicked()
     {
         return;
     }
-    const QString outPath = QFileDialog::getSaveFileName(
+    QString selectedFilter;
+    QString outPath = QFileDialog::getSaveFileName(
         this,
         tr("Save Chip Readout"),
         QStringLiteral("target_flash.bin"),
-        tr("Binary File (*.bin);;Intel HEX (*.hex);;All Files (*.*)"));
+        tr("Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;"
+           "Motorola S19 (*.s19);;All Files (*.*)"),
+        &selectedFilter);
     if (outPath.isEmpty())
     {
         return;
+    }
+    if (QFileInfo(outPath).suffix().isEmpty())
+    {
+        if (selectedFilter.contains(QStringLiteral("(*.s19)")))
+        {
+            outPath += QStringLiteral(".s19");
+        }
+        else if (selectedFilter.contains(QStringLiteral("*.srec")))
+        {
+            outPath += QStringLiteral(".srec");
+        }
+        else if (selectedFilter.contains(QStringLiteral("*.hex")))
+        {
+            outPath += QStringLiteral(".hex");
+        }
+        else if (selectedFilter.contains(QStringLiteral("*.bin")))
+        {
+            outPath += QStringLiteral(".bin");
+        }
     }
     QString err;
     if (!m_chipDoc->saveToFile(outPath, &err, static_cast<uint32_t>(m_chipBaseAddr)))

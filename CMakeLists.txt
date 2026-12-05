@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(CherryLinkDesktop
-    VERSION 1.0.0
+    VERSION 1.0.1
     DESCRIPTION "Cross-platform CMSIS-DAP v2, Flash/EEPROM Programmer & Serial Tool"
     LANGUAGES CXX
 )

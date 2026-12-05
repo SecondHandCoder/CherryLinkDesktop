@@ -357,18 +357,36 @@ impl DapSessionState {
             .unwrap_or(false);
 
         let sess = self.require_session()?;
-        let format = detect_format(path, base_addr);
-        let loader = build_loader(sess, path, format, None)
-            .map_err(|e| anyhow!("Failed to load firmware image: {e}"))?;
+        if is_srec_file(path) {
+            let (_fmt, segs) = load_firmware_segments(path, base_addr.unwrap_or(0x0800_0000))?;
+            let mut loader = sess.target().flash_loader();
+            for (addr, data) in &segs {
+                loader
+                    .add_data(*addr, data)
+                    .map_err(|e| anyhow!("Failed to stage SREC segment @ 0x{addr:08X}: {e}"))?;
+            }
+            let mut opts = DownloadOptions::default();
+            opts.verify = verify;
+            opts.do_chip_erase = chip_erase;
+            opts.progress = Some(make_progress(req_id, "program", writer));
 
-        let mut opts = DownloadOptions::default();
-        opts.verify = verify;
-        opts.do_chip_erase = chip_erase;
-        opts.progress = Some(make_progress(req_id, "program", writer));
+            loader
+                .commit(sess, opts)
+                .map_err(|e| anyhow!("Flash programming failed: {e}"))?;
+        } else {
+            let format = detect_format(path, base_addr);
+            let loader = build_loader(sess, path, format, None)
+                .map_err(|e| anyhow!("Failed to load firmware image: {e}"))?;
 
-        loader
-            .commit(sess, opts)
-            .map_err(|e| anyhow!("Flash programming failed: {e}"))?;
+            let mut opts = DownloadOptions::default();
+            opts.verify = verify;
+            opts.do_chip_erase = chip_erase;
+            opts.progress = Some(make_progress(req_id, "program", writer));
+
+            loader
+                .commit(sess, opts)
+                .map_err(|e| anyhow!("Flash programming failed: {e}"))?;
+        }
 
         if reset_after {
             let mut core = sess.core(0)?;
@@ -579,20 +597,107 @@ impl DapSessionState {
     }
 }
 
+fn strip_utf8_bom(raw: &[u8]) -> &[u8] {
+    raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw)
+}
+
+fn is_srec_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "srec" | "s19" | "s28" | "s37" | "mot" | "s1" | "s2" | "s3" | "sx"
+    )
+}
+
+fn is_hex_extension(ext: &str) -> bool {
+    matches!(ext, "hex" | "ihex" | "ihx")
+}
+
+fn is_elf_extension(ext: &str) -> bool {
+    matches!(ext, "elf" | "axf" | "out")
+}
+
+fn looks_like_srec(raw: &[u8]) -> bool {
+    let stripped = strip_utf8_bom(raw);
+    let first_line = stripped
+        .split(|&b| b == b'\n')
+        .map(|l| l.trim_ascii())
+        .find(|l| !l.is_empty());
+    let Some(line) = first_line else {
+        return false;
+    };
+    if line.len() < 10 || line.len() % 2 != 0 {
+        return false;
+    }
+    if line[0] != b'S' || !matches!(line[1], b'0'..=b'9') {
+        return false;
+    }
+    if !line[2..].iter().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Ok(count_str) = std::str::from_utf8(&line[2..4]) else {
+        return false;
+    };
+    let Ok(count) = u8::from_str_radix(count_str, 16) else {
+        return false;
+    };
+    if count < 3 || (count as usize) * 2 + 4 != line.len() {
+        return false;
+    }
+    let mut sum = 0u8;
+    for pair in line[2..].chunks_exact(2) {
+        let Ok(s) = std::str::from_utf8(pair) else {
+            return false;
+        };
+        let Ok(b) = u8::from_str_radix(s, 16) else {
+            return false;
+        };
+        sum = sum.wrapping_add(b);
+    }
+    sum == 0xFF
+}
+
+fn is_srec_file(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_srec_extension(&ext) {
+        return true;
+    }
+    if is_hex_extension(&ext) || is_elf_extension(&ext) {
+        return false;
+    }
+    fs::read(path)
+        .map(|raw| looks_like_srec(&raw))
+        .unwrap_or(false)
+}
+
 fn detect_format(path: &Path, base_addr: Option<u64>) -> Format {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    match ext.as_str() {
-        "hex" | "ihex" => Format::Hex,
-        "elf" | "axf" => Format::Elf,
-        _ => Format::Bin(BinOptions {
-            base_address: base_addr,
-            skip: 0,
-        }),
+    if is_hex_extension(&ext) {
+        return Format::Hex;
     }
+    if is_elf_extension(&ext) {
+        return Format::Elf;
+    }
+    if let Ok(raw) = fs::read(path) {
+        let stripped = strip_utf8_bom(&raw);
+        if raw.len() >= 4 && &raw[0..4] == b"\x7fELF" {
+            return Format::Elf;
+        }
+        if stripped.iter().find(|&&b| !b.is_ascii_whitespace()) == Some(&b':') {
+            return Format::Hex;
+        }
+    }
+    Format::Bin(BinOptions {
+        base_address: base_addr,
+        skip: 0,
+    })
 }
 
 fn parse_hex_bytes(hex: &str, line_no: usize) -> Result<Vec<u8>> {
@@ -667,6 +772,79 @@ pub(crate) fn parse_intel_hex_segments(text: &str) -> Result<Vec<(u64, Vec<u8>)>
 
     if segments.is_empty() {
         return Err(anyhow!("No data records found in Intel HEX file"));
+    }
+    merge_sorted_segments(segments)
+}
+
+pub(crate) fn parse_srec_segments(text: &str) -> Result<Vec<(u64, Vec<u8>)>> {
+    let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut segments: Vec<(u64, Vec<u8>)> = Vec::new();
+
+    for (idx, line) in clean.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let bytes = trimmed.as_bytes();
+        if bytes.len() < 4 || bytes[0] != b'S' || !matches!(bytes[1], b'0'..=b'9') {
+            return Err(anyhow!("Invalid SREC line {line_no} (expected 'S0'..'S9')"));
+        }
+        let rec_type = bytes[1] as char;
+        let rec = parse_hex_bytes(&trimmed[2..], line_no)
+            .map_err(|e| anyhow!("Invalid SREC record on line {line_no}: {e}"))?;
+        if rec.len() < 4 {
+            return Err(anyhow!("Truncated SREC record on line {line_no}"));
+        }
+        let count = rec[0] as usize;
+        if count != rec.len() - 1 {
+            return Err(anyhow!("SREC byte count mismatch on line {line_no}"));
+        }
+        let sum: u8 = rec.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        if sum != 0xFF {
+            return Err(anyhow!("SREC checksum mismatch on line {line_no}"));
+        }
+
+        match rec_type {
+            '0' => {
+                if count < 3 {
+                    return Err(anyhow!("Invalid S0 header record on line {line_no}"));
+                }
+            }
+            '1' | '2' | '3' => {
+                let addr_bytes = match rec_type {
+                    '1' => 2usize,
+                    '2' => 3usize,
+                    _ => 4usize,
+                };
+                if count < addr_bytes + 1 {
+                    return Err(anyhow!("Truncated S{rec_type} address on line {line_no}"));
+                }
+                let mut addr = 0u64;
+                for &b in &rec[1..1 + addr_bytes] {
+                    addr = (addr << 8) | (b as u64);
+                }
+                let payload = &rec[1 + addr_bytes..rec.len() - 1];
+                if !payload.is_empty() {
+                    if let Some((last_addr, last_data)) = segments.last_mut() {
+                        if last_addr.saturating_add(last_data.len() as u64) == addr {
+                            last_data.extend_from_slice(payload);
+                            continue;
+                        }
+                    }
+                    segments.push((addr, payload.to_vec()));
+                }
+            }
+            '5' | '6' => {}
+            '7' | '8' | '9' => break,
+            other => {
+                return Err(anyhow!("Unsupported SREC type 'S{other}' on line {line_no}"));
+            }
+        }
+    }
+
+    if segments.is_empty() {
+        return Err(anyhow!("No data records found in SREC file"));
     }
     merge_sorted_segments(segments)
 }
@@ -749,12 +927,22 @@ pub(crate) fn load_firmware_segments(
         .unwrap_or("")
         .to_ascii_lowercase();
     let raw = fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
-    if raw.len() >= 4 && &raw[0..4] == b"\x7fELF" || ext == "elf" || ext == "axf" {
+    let stripped = strip_utf8_bom(&raw);
+    if (raw.len() >= 4 && &raw[0..4] == b"\x7fELF") || is_elf_extension(&ext) {
         return Ok(("ELF".to_string(), parse_elf_segments(&raw)?));
     }
-    if ext == "hex" || ext == "ihex" || raw.iter().find(|&&b| !b.is_ascii_whitespace()) == Some(&b':') {
+    if is_hex_extension(&ext)
+        || stripped.iter().find(|&&b| !b.is_ascii_whitespace()) == Some(&b':')
+    {
         let text = String::from_utf8(raw).map_err(|_| anyhow!("Intel HEX is not valid UTF-8"))?;
-        return Ok(("HEX".to_string(), parse_intel_hex_segments(&text)?));
+        return Ok((
+            "HEX".to_string(),
+            parse_intel_hex_segments(text.trim_start_matches('\u{FEFF}'))?,
+        ));
+    }
+    if is_srec_extension(&ext) || looks_like_srec(&raw) {
+        let text = String::from_utf8(raw).map_err(|_| anyhow!("SREC file is not valid UTF-8"))?;
+        return Ok(("SREC".to_string(), parse_srec_segments(&text)?));
     }
     if raw.is_empty() {
         return Err(anyhow!("Firmware BIN file is empty"));

@@ -35,6 +35,7 @@ public:
 
 protected:
     void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void onBusTypeChanged();
@@ -65,6 +66,7 @@ private:
     void rebuildClockList(PinoutMode mode);
     void rebuildVendorList(PinoutMode mode);
     void rebuildModelList();
+    void loadBufferFromFile(const QString &path);
     void updateI2cRangeControls();
     bool parseI2cRange(const ChipEntry &chip, uint32_t &startOut, uint32_t &lenOut,
                        QString &errOut) const;

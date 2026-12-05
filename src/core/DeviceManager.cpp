@@ -15,6 +15,12 @@
 
 namespace CherryLink
 {
+namespace
+{
+constexpr uint32_t kSpiWriteStreamChunkBytes = 256U * 1024U;
+constexpr uint32_t kSpiReadStreamChunkBytes = 1024U * 1024U;
+constexpr uint32_t kSpiCrcChunkBytes = 4U * 1024U * 1024U;
+} // namespace
 
 class DeviceManager::Worker final : public QObject
 {
@@ -487,6 +493,23 @@ public slots:
         m_busyOperation = false;
     }
 
+    static uint32_t chipEraseTimeoutMs(uint32_t capacityBytes)
+    {
+        if (capacityBytes >= 128U * 1024U * 1024U)
+        {
+            return 900000U;
+        }
+        if (capacityBytes >= 64U * 1024U * 1024U)
+        {
+            return 600000U;
+        }
+        if (capacityBytes >= 32U * 1024U * 1024U)
+        {
+            return 300000U;
+        }
+        return 180000U;
+    }
+
     void handleFlashIdentify(const ChipEntry &chip, quint32 clkHz)
     {
         ChipEntry probeChip = chip;
@@ -503,20 +526,76 @@ public slots:
         bool ok = false;
         quint32 val = 0U;
         QString summary;
+        bool transportOrAbortErr = false;
         if (probeChip.busPinoutMode() == PinoutMode::Spi)
         {
+            QThread::msleep(2);
+
             uint32_t jedec = 0U;
-            const bool jedecOk = ProgrammerProtocol::spiReadJedecId(m_transport, jedec, &err);
-            (void)ProgrammerProtocol::spiReadSfdp(m_transport, sfdp, nullptr);
+            bool jedecOk = ProgrammerProtocol::spiReadJedecId(m_transport, jedec, &err);
+            if (jedecOk && (jedec == 0x000000U || jedec == 0xFFFFFFU))
+            {
+                AppLog::instance().info(
+                    QStringLiteral("Flash"),
+                    QStringLiteral("Initial JEDEC 0x9F @ %1 Hz returned 0x%2; running SPI wake/reset...")
+                        .arg(clkHz)
+                        .arg(jedec, 6, 16, QLatin1Char('0'))
+                        .toUpper());
+                if (ProgrammerProtocol::spiRecoverAndWake(m_transport, &err))
+                {
+                    jedecOk = ProgrammerProtocol::spiReadJedecId(m_transport, jedec, &err);
+                }
+                else
+                {
+                    jedecOk = false;
+                }
+            }
+
+            QString sfdpErr;
+            (void)ProgrammerProtocol::spiReadSfdp(m_transport, sfdp, &sfdpErr);
+            if (!sfdp.valid && jedecOk && jedec != 0x000000U && jedec != 0xFFFFFFU)
+            {
+                QThread::msleep(1);
+                sfdpErr.clear();
+                (void)ProgrammerProtocol::spiReadSfdp(m_transport, sfdp, &sfdpErr);
+            }
+
             if (!jedecOk && !sfdp.valid)
             {
+                transportOrAbortErr = true;
                 summary = err;
+                AppLog::instance().warning(
+                    QStringLiteral("Flash"),
+                    QStringLiteral("SPI identify failed @ %1 Hz: %2 (SFDP: %3)")
+                        .arg(clkHz)
+                        .arg(err, sfdpErr));
             }
             else if (!sfdp.valid && (jedec == 0x000000U || jedec == 0xFFFFFFU))
             {
-                summary = QStringLiteral("No SPI Flash detected (JEDEC ID: 0x%1 - check wiring & VREF)")
-                              .arg(jedec, 6, 16, QLatin1Char('0'))
-                              .toUpper();
+                uint16_t rems = 0U;
+                uint8_t sr1 = 0U;
+                uint8_t sr2 = 0U;
+                const bool remsOk = ProgrammerProtocol::spiReadRems(m_transport, rems, nullptr);
+                const bool sr1Ok =
+                    ProgrammerProtocol::spiReadStatusReg(m_transport, 0x05U, sr1, nullptr);
+                const bool sr2Ok =
+                    ProgrammerProtocol::spiReadStatusReg(m_transport, 0x35U, sr2, nullptr);
+                const QString diag = QStringLiteral("RDID=0x%1, REMS=%2, SR1=%3, SR2=%4")
+                                         .arg(jedec, 6, 16, QLatin1Char('0'))
+                                         .toUpper()
+                                         .arg(remsOk ? QStringLiteral("0x%1").arg(rems, 4, 16, QLatin1Char('0')).toUpper()
+                                                     : QStringLiteral("ERR"))
+                                         .arg(sr1Ok ? QStringLiteral("0x%1").arg(sr1, 2, 16, QLatin1Char('0')).toUpper()
+                                                    : QStringLiteral("ERR"))
+                                         .arg(sr2Ok ? QStringLiteral("0x%1").arg(sr2, 2, 16, QLatin1Char('0')).toUpper()
+                                                    : QStringLiteral("ERR"));
+                AppLog::instance().warning(
+                    QStringLiteral("Flash"),
+                    QStringLiteral("No SPI Flash @ %1 Hz (%2; SFDP: %3)")
+                        .arg(clkHz)
+                        .arg(diag, sfdpErr));
+                summary = QStringLiteral("No SPI Flash detected (%1 - check wiring/HOLD#/VREF)")
+                              .arg(diag);
             }
             else
             {
@@ -531,10 +610,22 @@ public slots:
                                   .arg(sfdp.majorRev)
                                   .arg(sfdp.minorRev)
                                   .arg(ChipEntry::formatCapacity(sfdp.capacityBytes));
+                    AppLog::instance().info(
+                        QStringLiteral("Flash"),
+                        QStringLiteral("SPI identify OK @ %1 Hz: %2 (4B=%3, 4BAIT=%4)")
+                            .arg(clkHz)
+                            .arg(summary)
+                            .arg(sfdp.fourByteMode ? 1 : 0)
+                            .arg(sfdp.has4Bait ? 1 : 0));
                 }
                 else
                 {
                     summary = QStringLiteral("%1 (no SFDP)").arg(jedecText);
+                    AppLog::instance().warning(
+                        QStringLiteral("Flash"),
+                        QStringLiteral("SPI identify partial @ %1 Hz: %2 (SFDP error: %3)")
+                            .arg(clkHz)
+                            .arg(jedecText, sfdpErr));
                 }
             }
         }
@@ -553,6 +644,7 @@ public slots:
             }
             else
             {
+                transportOrAbortErr = true;
                 summary = err;
             }
         }
@@ -561,7 +653,7 @@ public slots:
             summary = QStringLiteral("Microwire does not support ID probing");
         }
 
-        endFlashTask(probeChip);
+        endFlashTask(probeChip, transportOrAbortErr, false);
         emit flashIdentifyFinished(ok, val, sfdp, summary);
     }
 
@@ -608,12 +700,42 @@ public slots:
 
         QByteArray data;
         bool ok = false;
+        bool streamErr = false;
         if (chip.category == ChipCategory::SpiFlash || chip.category == ChipCategory::SpiEeprom)
         {
-            uint32_t devCrc = 0U;
-            ok = ProgrammerProtocol::spiReadStream(m_transport, chip.readOp, chip.addrBytes, 0U,
-                                                   startAddr, readLen, data, &devCrc, onProgress,
-                                                   &m_flashAbortFlag, &err);
+            data.reserve(static_cast<qsizetype>(readLen));
+            ok = true;
+            uint32_t done = 0U;
+            while (done < readLen && ok)
+            {
+                if (m_flashAbortFlag.load())
+                {
+                    ok = false;
+                    err = QStringLiteral("SPI read cancelled by user");
+                    break;
+                }
+                const uint32_t chunkLen = qMin<uint32_t>(readLen - done, kSpiReadStreamChunkBytes);
+                QByteArray chunk;
+                uint32_t devCrc = 0U;
+                auto chunkProg = [&](uint32_t chunkDone, uint32_t) {
+                    onProgress(done + chunkDone, readLen);
+                };
+                QString chunkErr;
+                if (!ProgrammerProtocol::spiReadStream(m_transport, chip.readOp, chip.addrBytes, 0U,
+                                                       startAddr + done, chunkLen, chunk, &devCrc,
+                                                       chunkProg, &m_flashAbortFlag, &chunkErr))
+                {
+                    ok = false;
+                    streamErr = true;
+                    err = QStringLiteral("Read failed @ 0x%1: %2")
+                              .arg(startAddr + done, 8, 16, QLatin1Char('0'))
+                              .toUpper()
+                              .arg(chunkErr);
+                    break;
+                }
+                data.append(chunk);
+                done += chunkLen;
+            }
         }
         else if (chip.category == ChipCategory::I2cEeprom)
         {
@@ -630,7 +752,17 @@ public slots:
 
         const double elapsed = qMax(0.001, totalTimer.elapsed() / 1000.0);
         const double speed = (data.size() / 1024.0) / elapsed;
-        endFlashTask(chip);
+        if (!ok)
+        {
+            AppLog::instance().warning(
+                QStringLiteral("Flash"),
+                QStringLiteral("Flash read failed (%1 @ %2 Hz, %3 B): %4")
+                    .arg(chip.name)
+                    .arg(clkHz)
+                    .arg(readLen)
+                    .arg(err));
+        }
+        endFlashTask(chip, !ok, streamErr);
         if (ok)
         {
             emit flashReadFinished(
@@ -662,9 +794,11 @@ public slots:
         emit flashProgressChanged(5, QStringLiteral("Erasing %1...").arg(chip.name), 0.0, 0.0);
 
         bool ok = false;
+        bool streamErr = false;
         if (chip.category == ChipCategory::SpiFlash)
         {
-            ok = ProgrammerProtocol::spiErase(m_transport, chip.chipEraseOp, 0U, 0U, 180000U, &err);
+            ok = ProgrammerProtocol::spiErase(
+                m_transport, chip.chipEraseOp, 0U, 0U, chipEraseTimeoutMs(chip.capacityBytes), &err);
         }
         else if (chip.category == ChipCategory::MicrowireEeprom)
         {
@@ -688,9 +822,9 @@ public slots:
             };
             if (chip.category == ChipCategory::SpiEeprom)
             {
-                ok = ProgrammerProtocol::spiWriteStream(
-                    m_transport, chip.progOp, chip.addrBytes, chip.pageSize, chip.wipTimeoutMs, 0U,
-                    ffData, nullptr, onProgress, &m_flashAbortFlag, &err);
+                ok = writeSpiChunked(chip, ffData, 0U, 0, 100, QStringLiteral("Erasing %1 (0xFF fill)...").arg(chip.name),
+                                     totalTimer, throttleTimer, streamErr, err);
+                Q_UNUSED(onProgress)
             }
             else
             {
@@ -703,7 +837,16 @@ public slots:
 
         const double elapsed = qMax(0.001, totalTimer.elapsed() / 1000.0);
         const double speed = ok ? ((chip.capacityBytes / 1024.0) / elapsed) : 0.0;
-        endFlashTask(chip);
+        if (!ok)
+        {
+            AppLog::instance().warning(
+                QStringLiteral("Flash"),
+                QStringLiteral("Flash erase failed (%1 @ %2 Hz): %3")
+                    .arg(chip.name)
+                    .arg(clkHz)
+                    .arg(err));
+        }
+        endFlashTask(chip, !ok, streamErr);
         emit flashProgressChanged(ok ? 100 : 0, ok ? QStringLiteral("Erase complete") : err, speed, elapsed);
         emit flashOperationFinished(
             ok, ok ? QStringLiteral("Erased %1 successfully").arg(chip.name) : err, speed, elapsed);
@@ -748,6 +891,7 @@ public slots:
         QElapsedTimer throttleTimer;
         throttleTimer.start();
         bool ok = true;
+        bool writeStreamingFailed = false;
 
         if (chip.category == ChipCategory::SpiFlash)
         {
@@ -755,7 +899,9 @@ public slots:
             {
                 emit flashProgressChanged(2, QStringLiteral("Chip erasing %1...").arg(chip.name), 0.0,
                                           totalTimer.elapsed() / 1000.0);
-                ok = ProgrammerProtocol::spiErase(m_transport, chip.chipEraseOp, 0U, 0U, 180000U, &err);
+                ok = ProgrammerProtocol::spiErase(
+                    m_transport, chip.chipEraseOp, 0U, 0U, chipEraseTimeoutMs(chip.capacityBytes),
+                    &err);
             }
             else
             {
@@ -801,7 +947,8 @@ public slots:
         if (ok)
         {
             const int basePct = (chip.category == ChipCategory::SpiFlash) ? 25 : 0;
-            const int spanPct = verifyAfter ? (85 - basePct) : (100 - basePct);
+            const int endPct = verifyAfter ? 85 : 100;
+            const int spanPct = endPct - basePct;
             auto onProgress = [&](uint32_t done, uint32_t total) {
                 if (done >= total || throttleTimer.elapsed() >= 50)
                 {
@@ -815,10 +962,9 @@ public slots:
 
             if (chip.category == ChipCategory::SpiFlash || chip.category == ChipCategory::SpiEeprom)
             {
-                uint32_t devCrc = 0U;
-                ok = ProgrammerProtocol::spiWriteStream(
-                    m_transport, chip.progOp, chip.addrBytes, chip.pageSize, chip.wipTimeoutMs,
-                    startAddr, payload, &devCrc, onProgress, &m_flashAbortFlag, &err);
+                ok = writeSpiChunked(chip, payload, startAddr, basePct, endPct,
+                                     QStringLiteral("Writing %1...").arg(chip.name),
+                                     totalTimer, throttleTimer, writeStreamingFailed, err);
             }
             else if (chip.category == ChipCategory::I2cEeprom)
             {
@@ -838,25 +984,43 @@ public slots:
 
         if (ok && verifyAfter)
         {
-            emit flashProgressChanged(90, QStringLiteral("Verifying on-chip CRC-32..."), 0.0,
-                                      totalTimer.elapsed() / 1000.0);
-            const uint32_t hostCrc = ProgrammerProtocol::calcIeeeCrc32(
-                reinterpret_cast<const uint8_t *>(payload.constData()),
-                static_cast<size_t>(payload.size()));
-            uint32_t devCrc = 0U;
-            ok = queryChipCrc32(chip, startAddr, writeLen, devCrc, err);
-            if (ok && devCrc != hostCrc)
+            if (chip.category == ChipCategory::SpiFlash || chip.category == ChipCategory::SpiEeprom)
             {
-                ok = false;
-                err = QStringLiteral("CRC-32 mismatch (expected 0x%1, chip 0x%2)")
-                          .arg(hostCrc, 8, 16, QLatin1Char('0'))
-                          .arg(devCrc, 8, 16, QLatin1Char('0'));
+                ok = verifySpiRangeChunked(chip, clkHz, startAddr, payload, 85, 100,
+                                           totalTimer, throttleTimer, err);
+            }
+            else
+            {
+                emit flashProgressChanged(90, QStringLiteral("Verifying on-chip CRC-32..."), 0.0,
+                                          totalTimer.elapsed() / 1000.0);
+                const uint32_t hostCrc = ProgrammerProtocol::calcIeeeCrc32(
+                    reinterpret_cast<const uint8_t *>(payload.constData()),
+                    static_cast<size_t>(payload.size()));
+                uint32_t devCrc = 0U;
+                ok = queryChipCrc32(chip, clkHz, startAddr, writeLen, devCrc, err);
+                if (ok && devCrc != hostCrc)
+                {
+                    ok = false;
+                    err = QStringLiteral("CRC-32 mismatch (expected 0x%1, chip 0x%2)")
+                              .arg(hostCrc, 8, 16, QLatin1Char('0'))
+                              .arg(devCrc, 8, 16, QLatin1Char('0'));
+                }
             }
         }
 
         const double elapsed = qMax(0.001, totalTimer.elapsed() / 1000.0);
         const double speed = (writeLen / 1024.0) / elapsed;
-        endFlashTask(chip);
+        if (!ok)
+        {
+            AppLog::instance().warning(
+                QStringLiteral("Flash"),
+                QStringLiteral("Flash write failed (%1 @ %2 Hz, %3 B): %4")
+                    .arg(chip.name)
+                    .arg(clkHz)
+                    .arg(writeLen)
+                    .arg(err));
+        }
+        endFlashTask(chip, !ok, writeStreamingFailed);
         emit flashProgressChanged(ok ? 100 : 0, ok ? QStringLiteral("Write complete") : err, speed, elapsed);
         emit flashOperationFinished(
             ok,
@@ -903,34 +1067,55 @@ public slots:
 
         QElapsedTimer totalTimer;
         totalTimer.start();
+        QElapsedTimer throttleTimer;
+        throttleTimer.start();
         const uint32_t verifyLen = static_cast<uint32_t>(expectedData.size());
-        emit flashProgressChanged(20, QStringLiteral("Computing on-chip CRC-32..."), 0.0, 0.0);
-
         const uint32_t hostCrc = ProgrammerProtocol::calcIeeeCrc32(
             reinterpret_cast<const uint8_t *>(expectedData.constData()),
             static_cast<size_t>(verifyLen));
-        uint32_t devCrc = 0U;
-        bool ok = queryChipCrc32(chip, startAddr, verifyLen, devCrc, err);
-        if (ok && devCrc != hostCrc)
+
+        bool ok = false;
+        if (chip.category == ChipCategory::SpiFlash || chip.category == ChipCategory::SpiEeprom)
         {
-            ok = false;
-            err = QStringLiteral("Verify FAILED @ 0x%1 (buffer 0x%2 != chip 0x%3)")
-                      .arg(startAddr, 4, 16, QLatin1Char('0'))
-                      .toUpper()
-                      .arg(hostCrc, 8, 16, QLatin1Char('0'))
-                      .arg(devCrc, 8, 16, QLatin1Char('0'));
+            ok = verifySpiRangeChunked(chip, clkHz, startAddr, expectedData, 5, 100,
+                                       totalTimer, throttleTimer, err);
+        }
+        else
+        {
+            emit flashProgressChanged(20, QStringLiteral("Computing on-chip CRC-32..."), 0.0, 0.0);
+            uint32_t devCrc = 0U;
+            ok = queryChipCrc32(chip, clkHz, startAddr, verifyLen, devCrc, err);
+            if (ok && devCrc != hostCrc)
+            {
+                ok = false;
+                err = QStringLiteral("Verify FAILED @ 0x%1 (buffer 0x%2 != chip 0x%3)")
+                          .arg(startAddr, 4, 16, QLatin1Char('0'))
+                          .toUpper()
+                          .arg(hostCrc, 8, 16, QLatin1Char('0'))
+                          .arg(devCrc, 8, 16, QLatin1Char('0'));
+            }
         }
 
         const double elapsed = qMax(0.001, totalTimer.elapsed() / 1000.0);
         const double speed = (verifyLen / 1024.0) / elapsed;
-        endFlashTask(chip);
+        if (!ok)
+        {
+            AppLog::instance().warning(
+                QStringLiteral("Flash"),
+                QStringLiteral("Flash verify failed (%1 @ %2 Hz, %3 B): %4")
+                    .arg(chip.name)
+                    .arg(clkHz)
+                    .arg(verifyLen)
+                    .arg(err));
+        }
+        endFlashTask(chip, !ok, false);
         emit flashProgressChanged(ok ? 100 : 0, ok ? QStringLiteral("Verified OK") : err, speed, elapsed);
         emit flashOperationFinished(
             ok,
             ok ? QStringLiteral("Verify PASSED @ 0x%1 (CRC32: 0x%2, %3 bytes)")
                      .arg(startAddr, 4, 16, QLatin1Char('0'))
                      .toUpper()
-                     .arg(devCrc, 8, 16, QLatin1Char('0'))
+                     .arg(hostCrc, 8, 16, QLatin1Char('0'))
                      .arg(verifyLen)
                : err,
             speed, elapsed);
@@ -947,28 +1132,47 @@ public slots:
 
         QElapsedTimer totalTimer;
         totalTimer.start();
-        emit flashProgressChanged(20, QStringLiteral("Blank checking via on-chip CRC-32..."), 0.0, 0.0);
+        QElapsedTimer throttleTimer;
+        throttleTimer.start();
 
         const uint32_t expectedFfCrc =
             ProgrammerProtocol::calcConstantByteIeeeCrc32(chip.capacityBytes, 0xFFU);
-        uint32_t devCrc = 0U;
-        bool ok = queryChipCrc32(chip, 0U, chip.capacityBytes, devCrc, err);
-        if (ok && devCrc != expectedFfCrc)
+        bool ok = false;
+        if (chip.category == ChipCategory::SpiFlash || chip.category == ChipCategory::SpiEeprom)
         {
-            ok = false;
-            err = QStringLiteral("Chip is NOT blank (chip CRC 0x%1 != empty CRC 0x%2)")
-                      .arg(devCrc, 8, 16, QLatin1Char('0'))
-                      .arg(expectedFfCrc, 8, 16, QLatin1Char('0'));
+            ok = blankCheckSpiChunked(chip, clkHz, totalTimer, throttleTimer, err);
+        }
+        else
+        {
+            emit flashProgressChanged(20, QStringLiteral("Blank checking via on-chip CRC-32..."), 0.0, 0.0);
+            uint32_t devCrc = 0U;
+            ok = queryChipCrc32(chip, clkHz, 0U, chip.capacityBytes, devCrc, err);
+            if (ok && devCrc != expectedFfCrc)
+            {
+                ok = false;
+                err = QStringLiteral("Chip is NOT blank (chip CRC 0x%1 != empty CRC 0x%2)")
+                          .arg(devCrc, 8, 16, QLatin1Char('0'))
+                          .arg(expectedFfCrc, 8, 16, QLatin1Char('0'));
+            }
         }
 
         const double elapsed = qMax(0.001, totalTimer.elapsed() / 1000.0);
         const double speed = (chip.capacityBytes / 1024.0) / elapsed;
-        endFlashTask(chip);
+        if (!ok)
+        {
+            AppLog::instance().warning(
+                QStringLiteral("Flash"),
+                QStringLiteral("Flash blank check failed (%1 @ %2 Hz): %3")
+                    .arg(chip.name)
+                    .arg(clkHz)
+                    .arg(err));
+        }
+        endFlashTask(chip, !ok, false);
         emit flashProgressChanged(ok ? 100 : 0, ok ? QStringLiteral("Blank") : err, speed, elapsed);
         emit flashOperationFinished(
             ok,
             ok ? QStringLiteral("Chip is BLANK (0xFF verified, CRC32: 0x%1)")
-                     .arg(devCrc, 8, 16, QLatin1Char('0'))
+                     .arg(expectedFfCrc, 8, 16, QLatin1Char('0'))
                : err,
             speed, elapsed);
     }
@@ -1061,8 +1265,278 @@ private:
         return true;
     }
 
-    void endFlashTask(const ChipEntry &chip)
+    void recoverProgrammerLink(bool wasStreaming)
     {
+        if (!m_transport.isOpen())
+        {
+            return;
+        }
+
+        AppLog::instance().warning(
+            QStringLiteral("Flash"),
+            QStringLiteral("Recovering programmer USB/SPI link (wasStreaming=%1)...")
+                .arg(wasStreaming ? 1 : 0));
+
+        auto probeSync = [this]() -> bool {
+            DeviceIdentity probeId;
+            return DapProtocol::queryProgInfo(m_transport, probeId, nullptr) && probeId.hasProgSupport;
+        };
+
+        // 1. Cancel any stalled host pipe I/O and flush cached IN buffer (without resetting Data Toggle)
+        m_transport.abortAndFlushPipes();
+        // 2. Drain stale IN packets waiting in device/host buffers
+        (void)m_transport.drainInPipe(16, 120);
+        // 3. Send ID_DAP_TransferAbort (0x07) to break firmware WIP/CRC/stream loops
+        (void)ProgrammerProtocol::sendAbort(m_transport);
+        // 4. Give firmware time to emit ERR_ABORT / stream_end and drain it
+        QThread::msleep(60);
+        (void)m_transport.drainInPipe(16, 200);
+
+        if (probeSync())
+        {
+            AppLog::instance().info(QStringLiteral("Flash"),
+                                    QStringLiteral("Programmer USB link re-synchronized cleanly."));
+            return;
+        }
+
+        if (wasStreaming)
+        {
+            // Cover firmware's SPI_USB_TIMEOUT_MS (5000 ms) while discarding any trailing stream packet
+            QElapsedTimer window;
+            window.start();
+            while (window.elapsed() < 5600)
+            {
+                (void)m_transport.drainInPipe(16, 200);
+                (void)ProgrammerProtocol::sendAbort(m_transport);
+                QThread::msleep(150);
+                (void)m_transport.drainInPipe(16, 150);
+                if (probeSync())
+                {
+                    AppLog::instance().info(
+                        QStringLiteral("Flash"),
+                        QStringLiteral("Programmer USB streaming link re-synchronized after %1 ms.")
+                            .arg(window.elapsed()));
+                    return;
+                }
+            }
+        }
+        else
+        {
+            QThread::msleep(300);
+            (void)m_transport.drainInPipe(16, 150);
+            (void)ProgrammerProtocol::sendAbort(m_transport);
+            QThread::msleep(100);
+            (void)m_transport.drainInPipe(16, 150);
+            if (probeSync())
+            {
+                AppLog::instance().info(
+                    QStringLiteral("Flash"),
+                    QStringLiteral("Programmer USB link re-synchronized after retry."));
+                return;
+            }
+        }
+
+        // Last-resort host handle reopen to clear stuck kernel/WinUSB pipe state without replugging
+        const UsbDeviceInfo savedInfo = m_transport.openedDeviceInfo();
+        if (savedInfo.vid != 0)
+        {
+            m_transport.close();
+            QThread::msleep(150);
+            QString reopenErr;
+            if (m_transport.open(savedInfo, &reopenErr, nullptr))
+            {
+                updateDeviceInfo(m_transport.openedDeviceInfo());
+                (void)m_transport.drainInPipe(16, 100);
+                (void)ProgrammerProtocol::sendAbort(m_transport);
+                QThread::msleep(50);
+                (void)m_transport.drainInPipe(16, 100);
+                AppLog::instance().info(
+                    QStringLiteral("Flash"),
+                    QStringLiteral("Reopened CherryLink USB handle during programmer link recovery."));
+            }
+            else
+            {
+                AppLog::instance().warning(
+                    QStringLiteral("Flash"),
+                    QStringLiteral("USB handle reopen failed during recovery: %1").arg(reopenErr));
+            }
+        }
+    }
+
+    bool writeSpiChunked(const ChipEntry &chip, const QByteArray &payload, uint32_t startAddr,
+                         int basePct, int endPct, const QString &stageLabel,
+                         QElapsedTimer &totalTimer, QElapsedTimer &throttleTimer,
+                         bool &streamErrOut, QString &errOut)
+    {
+        streamErrOut = false;
+        const uint32_t totalLen = static_cast<uint32_t>(payload.size());
+        const int spanPct = qMax(1, endPct - basePct);
+        uint32_t written = 0U;
+
+        while (written < totalLen)
+        {
+            if (m_flashAbortFlag.load())
+            {
+                errOut = QStringLiteral("SPI write aborted");
+                return false;
+            }
+            const uint32_t chunkLen = qMin<uint32_t>(totalLen - written, kSpiWriteStreamChunkBytes);
+            const QByteArray slice =
+                QByteArray::fromRawData(payload.constData() + written, static_cast<qsizetype>(chunkLen));
+            auto onChunkProgress = [&](uint32_t chunkDone, uint32_t) {
+                const uint32_t done = written + chunkDone;
+                if (done >= totalLen || throttleTimer.elapsed() >= 50)
+                {
+                    throttleTimer.restart();
+                    const double el = qMax(0.001, totalTimer.elapsed() / 1000.0);
+                    const double spd = (done / 1024.0) / el;
+                    const int pct = basePct +
+                                    static_cast<int>((static_cast<uint64_t>(done) * spanPct) / totalLen);
+                    emit flashProgressChanged(pct, stageLabel, spd, el);
+                }
+            };
+            uint32_t devCrc = 0U;
+            QString chunkErr;
+            if (!ProgrammerProtocol::spiWriteStream(
+                    m_transport, chip.progOp, chip.addrBytes, chip.pageSize, chip.wipTimeoutMs,
+                    startAddr + written, slice, &devCrc, onChunkProgress, &m_flashAbortFlag,
+                    &chunkErr))
+            {
+                streamErrOut = true;
+                errOut = QStringLiteral("Write failed @ 0x%1: %2")
+                             .arg(startAddr + written, 8, 16, QLatin1Char('0'))
+                             .toUpper()
+                             .arg(chunkErr);
+                return false;
+            }
+            written += chunkLen;
+        }
+        return true;
+    }
+
+    bool verifySpiRangeChunked(const ChipEntry &chip, quint32 clkHz, uint32_t startAddr,
+                               const QByteArray &expectedData, int basePct, int endPct,
+                               QElapsedTimer &totalTimer, QElapsedTimer &throttleTimer,
+                               QString &errOut)
+    {
+        const uint32_t totalLen = static_cast<uint32_t>(expectedData.size());
+        const int spanPct = qMax(1, endPct - basePct);
+        uint32_t done = 0U;
+
+        while (done < totalLen)
+        {
+            if (m_flashAbortFlag.load())
+            {
+                errOut = QStringLiteral("Verify aborted by user");
+                return false;
+            }
+            const uint32_t chunkLen = qMin<uint32_t>(totalLen - done, kSpiCrcChunkBytes);
+            const uint32_t curAddr = startAddr + done;
+            if (done == 0U || throttleTimer.elapsed() >= 50)
+            {
+                throttleTimer.restart();
+                const double el = qMax(0.001, totalTimer.elapsed() / 1000.0);
+                const double spd = (done / 1024.0) / el;
+                const int pct = basePct +
+                                static_cast<int>((static_cast<uint64_t>(done) * spanPct) / totalLen);
+                emit flashProgressChanged(
+                    pct,
+                    QStringLiteral("Verifying CRC-32 @ 0x%1...")
+                        .arg(curAddr, 8, 16, QLatin1Char('0'))
+                        .toUpper(),
+                    spd, el);
+            }
+
+            const uint32_t hostChunkCrc = ProgrammerProtocol::calcIeeeCrc32(
+                reinterpret_cast<const uint8_t *>(expectedData.constData() + done),
+                static_cast<size_t>(chunkLen));
+            uint32_t devChunkCrc = 0U;
+            QString crcErr;
+            const int timeoutMs = ProgrammerProtocol::calcSpiCrcTimeoutMs(chunkLen, clkHz);
+            if (!ProgrammerProtocol::spiCrc32(m_transport, chip.readOp, chip.addrBytes, 0U,
+                                              curAddr, chunkLen, devChunkCrc, &crcErr, timeoutMs))
+            {
+                errOut = QStringLiteral("Verify failed @ 0x%1: %2")
+                             .arg(curAddr, 8, 16, QLatin1Char('0'))
+                             .toUpper()
+                             .arg(crcErr);
+                return false;
+            }
+            if (devChunkCrc != hostChunkCrc)
+            {
+                errOut = QStringLiteral("CRC-32 mismatch @ 0x%1 (expected 0x%2, chip 0x%3)")
+                             .arg(curAddr, 8, 16, QLatin1Char('0'))
+                             .toUpper()
+                             .arg(hostChunkCrc, 8, 16, QLatin1Char('0'))
+                             .arg(devChunkCrc, 8, 16, QLatin1Char('0'));
+                return false;
+            }
+            done += chunkLen;
+        }
+        return true;
+    }
+
+    bool blankCheckSpiChunked(const ChipEntry &chip, quint32 clkHz, QElapsedTimer &totalTimer,
+                              QElapsedTimer &throttleTimer, QString &errOut)
+    {
+        const uint32_t totalLen = chip.capacityBytes;
+        uint32_t done = 0U;
+        while (done < totalLen)
+        {
+            if (m_flashAbortFlag.load())
+            {
+                errOut = QStringLiteral("Blank check aborted by user");
+                return false;
+            }
+            const uint32_t chunkLen = qMin<uint32_t>(totalLen - done, kSpiCrcChunkBytes);
+            if (done == 0U || throttleTimer.elapsed() >= 50)
+            {
+                throttleTimer.restart();
+                const double el = qMax(0.001, totalTimer.elapsed() / 1000.0);
+                const double spd = (done / 1024.0) / el;
+                const int pct = 5 + static_cast<int>((static_cast<uint64_t>(done) * 95ULL) / totalLen);
+                emit flashProgressChanged(
+                    pct,
+                    QStringLiteral("Blank checking @ 0x%1...")
+                        .arg(done, 8, 16, QLatin1Char('0'))
+                        .toUpper(),
+                    spd, el);
+            }
+
+            const uint32_t expectedChunkFf =
+                ProgrammerProtocol::calcConstantByteIeeeCrc32(chunkLen, 0xFFU);
+            uint32_t devChunkCrc = 0U;
+            QString crcErr;
+            const int timeoutMs = ProgrammerProtocol::calcSpiCrcTimeoutMs(chunkLen, clkHz);
+            if (!ProgrammerProtocol::spiCrc32(m_transport, chip.readOp, chip.addrBytes, 0U,
+                                              done, chunkLen, devChunkCrc, &crcErr, timeoutMs))
+            {
+                errOut = QStringLiteral("Blank check failed @ 0x%1: %2")
+                             .arg(done, 8, 16, QLatin1Char('0'))
+                             .toUpper()
+                             .arg(crcErr);
+                return false;
+            }
+            if (devChunkCrc != expectedChunkFf)
+            {
+                errOut = QStringLiteral("Chip is NOT blank @ 0x%1 (chip CRC 0x%2 != empty CRC 0x%3)")
+                             .arg(done, 8, 16, QLatin1Char('0'))
+                             .toUpper()
+                             .arg(devChunkCrc, 8, 16, QLatin1Char('0'))
+                             .arg(expectedChunkFf, 8, 16, QLatin1Char('0'));
+                return false;
+            }
+            done += chunkLen;
+        }
+        return true;
+    }
+
+    void endFlashTask(const ChipEntry &chip, bool hadError = false, bool wasStreaming = false)
+    {
+        if ((hadError || m_flashAbortFlag.load()) && m_transport.isOpen())
+        {
+            recoverProgrammerLink(wasStreaming);
+        }
         if (chip.category == ChipCategory::SpiFlash && chip.fourByteMode && m_transport.isOpen())
         {
             (void)ProgrammerProtocol::spiEnter4ByteMode(m_transport, false, nullptr);
@@ -1076,13 +1550,14 @@ private:
         m_busyOperation = false;
     }
 
-    bool queryChipCrc32(const ChipEntry &chip, uint32_t startAddr, uint32_t lenBytes,
-                        uint32_t &crcOut, QString &errOut)
+    bool queryChipCrc32(const ChipEntry &chip, quint32 clkHz, uint32_t startAddr,
+                        uint32_t lenBytes, uint32_t &crcOut, QString &errOut)
     {
         if (chip.category == ChipCategory::SpiFlash || chip.category == ChipCategory::SpiEeprom)
         {
-            return ProgrammerProtocol::spiCrc32(m_transport, chip.readOp, chip.addrBytes, 0U,
-                                                startAddr, lenBytes, crcOut, &errOut);
+            return ProgrammerProtocol::spiCrc32(
+                m_transport, chip.readOp, chip.addrBytes, 0U, startAddr, lenBytes, crcOut, &errOut,
+                ProgrammerProtocol::calcSpiCrcTimeoutMs(lenBytes, clkHz));
         }
         if (chip.category == ChipCategory::I2cEeprom)
         {

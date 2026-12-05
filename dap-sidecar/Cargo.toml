@@ -1,6 +1,6 @@
 [package]
 name = "dap-sidecar"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Thin NDJSON JSON-RPC CMSIS-DAP v2 programmer sidecar powered by probe-rs"
 

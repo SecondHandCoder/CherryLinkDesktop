@@ -6,14 +6,22 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPen>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QUrl>
 #include <algorithm>
 
 namespace CherryLink
@@ -45,6 +53,27 @@ QFont pickHexFont()
     font.setPointSize(10);
     font.setStyleHint(QFont::Monospace);
     return font;
+}
+
+QString extractDroppedLocalFile(const QMimeData *mime)
+{
+    if (!mime || !mime->hasUrls())
+    {
+        return QString();
+    }
+    const QList<QUrl> urls = mime->urls();
+    for (const QUrl &url : urls)
+    {
+        if (url.isLocalFile())
+        {
+            const QString local = url.toLocalFile();
+            if (QFileInfo(local).isFile())
+            {
+                return local;
+            }
+        }
+    }
+    return QString();
 }
 
 } // namespace
@@ -130,6 +159,22 @@ void HexEditorWidget::setBaseAddress(uint64_t baseAddress)
         return;
     }
     m_baseAddress = baseAddress;
+    viewport()->update();
+}
+
+void HexEditorWidget::setFileDropEnabled(bool enabled)
+{
+    if (m_fileDropEnabled == enabled)
+    {
+        return;
+    }
+    m_fileDropEnabled = enabled;
+    setAcceptDrops(enabled);
+    viewport()->setAcceptDrops(enabled);
+    if (!enabled)
+    {
+        m_dragHovering = false;
+    }
     viewport()->update();
 }
 
@@ -307,8 +352,33 @@ void HexEditorWidget::paintEvent(QPaintEvent *event)
     if (!m_doc || m_doc->isEmpty())
     {
         painter.setPen(pal.textMuted);
+        const QString emptyText =
+            m_fileDropEnabled ? tr("No flash buffer loaded. Drop a file here to load.")
+                              : tr("No flash buffer loaded.");
         painter.drawText(QRect(0, m_headerH, viewport()->width(), viewport()->height() - m_headerH),
-                         Qt::AlignCenter, tr("No flash buffer loaded."));
+                         Qt::AlignCenter, emptyText);
+        if (m_dragHovering)
+        {
+            QColor overlay = pal.accent;
+            overlay.setAlpha(pal.mode == ThemeMode::Dark ? 36 : 24);
+            const QRect dropRect = viewport()->rect().adjusted(4, 4, -4, -4);
+            painter.fillRect(dropRect, overlay);
+            QPen pen(pal.accent, 2, Qt::DashLine);
+            painter.setPen(pen);
+            painter.drawRoundedRect(dropRect, 6, 6);
+
+            const QString hint = tr("Drop file to load");
+            const QFontMetrics fm(painter.font());
+            const int badgeW = qMax(140, fm.horizontalAdvance(hint) + 32);
+            const int badgeH = m_rowH + 10;
+            const QRect badgeRect((viewport()->width() - badgeW) / 2,
+                                  (viewport()->height() - badgeH) / 2, badgeW, badgeH);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(pal.accent);
+            painter.drawRoundedRect(badgeRect, 6, 6);
+            painter.setPen(Qt::white);
+            painter.drawText(badgeRect, Qt::AlignCenter, hint);
+        }
         return;
     }
 
@@ -435,6 +505,29 @@ void HexEditorWidget::paintEvent(QPaintEvent *event)
                                                : QLatin1Char('.');
             painter.drawText(ax, baselineY, QString(asciiCh));
         }
+    }
+
+    if (m_dragHovering)
+    {
+        QColor overlay = pal.accent;
+        overlay.setAlpha(pal.mode == ThemeMode::Dark ? 36 : 24);
+        const QRect dropRect = viewport()->rect().adjusted(4, 4, -4, -4);
+        painter.fillRect(dropRect, overlay);
+        QPen pen(pal.accent, 2, Qt::DashLine);
+        painter.setPen(pen);
+        painter.drawRoundedRect(dropRect, 6, 6);
+
+        const QString hint = tr("Drop file to load");
+        const QFontMetrics fm(painter.font());
+        const int badgeW = qMax(140, fm.horizontalAdvance(hint) + 32);
+        const int badgeH = m_rowH + 10;
+        const QRect badgeRect((viewport()->width() - badgeW) / 2,
+                              (viewport()->height() - badgeH) / 2, badgeW, badgeH);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(pal.accent);
+        painter.drawRoundedRect(badgeRect, 6, 6);
+        painter.setPen(Qt::white);
+        painter.drawText(badgeRect, Qt::AlignCenter, hint);
     }
 }
 
@@ -827,6 +920,65 @@ void HexEditorWidget::contextMenuEvent(QContextMenuEvent *event)
     connect(gotoAct, &QAction::triggered, this, &HexEditorWidget::gotoAddressRequested);
 
     menu.exec(event->globalPos());
+}
+
+void HexEditorWidget::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (m_fileDropEnabled && isEnabled() &&
+        !extractDroppedLocalFile(event->mimeData()).isEmpty())
+    {
+        event->acceptProposedAction();
+        if (!m_dragHovering)
+        {
+            m_dragHovering = true;
+            viewport()->update();
+        }
+        return;
+    }
+    event->ignore();
+}
+
+void HexEditorWidget::dragMoveEvent(QDragMoveEvent *event)
+{
+    if (m_fileDropEnabled && isEnabled() &&
+        !extractDroppedLocalFile(event->mimeData()).isEmpty())
+    {
+        event->acceptProposedAction();
+        return;
+    }
+    event->ignore();
+}
+
+void HexEditorWidget::dragLeaveEvent(QDragLeaveEvent *event)
+{
+    Q_UNUSED(event)
+    if (m_dragHovering)
+    {
+        m_dragHovering = false;
+        viewport()->update();
+    }
+}
+
+void HexEditorWidget::dropEvent(QDropEvent *event)
+{
+    if (m_dragHovering)
+    {
+        m_dragHovering = false;
+        viewport()->update();
+    }
+    if (!m_fileDropEnabled || !isEnabled())
+    {
+        event->ignore();
+        return;
+    }
+    const QString path = extractDroppedLocalFile(event->mimeData());
+    if (path.isEmpty())
+    {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+    emit fileDropped(path);
 }
 
 } // namespace CherryLink

@@ -8,6 +8,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QFrame;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
@@ -40,6 +41,7 @@ public:
 
 protected:
     void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void updatePinoutFromSelection();
@@ -76,6 +78,7 @@ private:
     void updateControlStates();
     void startSidecarConnect();
     void setDapOperationBusy(bool busy);
+    void loadFirmwareFile(const QString &path);
     void loadFirmwarePreview(const QString &path);
     void loadChipDumpFile(const QString &filePath, uint64_t baseAddr, const QString &tag);
     void appendLogLine(const QString &msg, bool isError = false);
@@ -144,6 +147,7 @@ private:
 
     QSplitter *m_mainVertSplitter = nullptr;
     QSplitter *m_dataSplitter = nullptr;
+    QFrame *m_filePane = nullptr;
     QLabel *m_filePaneTitle = nullptr;
     QLabel *m_filePaneMeta = nullptr;
     HexEditorWidget *m_fileHexView = nullptr;

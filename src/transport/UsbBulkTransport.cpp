@@ -80,6 +80,8 @@ public:
         BOOL(WINAPI *)(WINUSB_INTERFACE_HANDLE, UCHAR, PUCHAR, ULONG, PULONG, LPOVERLAPPED);
     using FnWritePipe =
         BOOL(WINAPI *)(WINUSB_INTERFACE_HANDLE, UCHAR, PUCHAR, ULONG, PULONG, LPOVERLAPPED);
+    using FnAbortPipe = BOOL(WINAPI *)(WINUSB_INTERFACE_HANDLE, UCHAR);
+    using FnFlushPipe = BOOL(WINAPI *)(WINUSB_INTERFACE_HANDLE, UCHAR);
 
     static WinUsbApi &instance()
     {
@@ -98,6 +100,8 @@ public:
     FnSetPipePolicy setPipePolicy = nullptr;
     FnReadPipe readPipe = nullptr;
     FnWritePipe writePipe = nullptr;
+    FnAbortPipe abortPipe = nullptr;
+    FnFlushPipe flushPipe = nullptr;
 
 private:
     template <typename Fn>
@@ -123,6 +127,8 @@ private:
         setPipePolicy = loadProc<FnSetPipePolicy>(m_mod, "WinUsb_SetPipePolicy");
         readPipe = loadProc<FnReadPipe>(m_mod, "WinUsb_ReadPipe");
         writePipe = loadProc<FnWritePipe>(m_mod, "WinUsb_WritePipe");
+        abortPipe = loadProc<FnAbortPipe>(m_mod, "WinUsb_AbortPipe");
+        flushPipe = loadProc<FnFlushPipe>(m_mod, "WinUsb_FlushPipe");
 
         m_ready = initialize && free && getDescriptor && queryInterfaceSettings && queryPipe &&
                   setPipePolicy && readPipe && writePipe;
@@ -1385,6 +1391,50 @@ bool UsbBulkTransport::bulkRead(QByteArray &outData, int maxLen, int timeoutMs, 
     }
     outData.resize(actual);
     return true;
+}
+
+void UsbBulkTransport::abortAndFlushPipes()
+{
+#ifdef Q_OS_WIN
+    if (m_useWinUsbNative)
+    {
+        auto &api = WinUsbApi::instance();
+        auto hWinUsb = static_cast<WINUSB_INTERFACE_HANDLE>(m_winUsbHandle);
+        if (hWinUsb && api.isAvailable())
+        {
+            if (api.abortPipe)
+            {
+                (void)api.abortPipe(hWinUsb, ProtocolConstants::kDapInEndpoint);
+                (void)api.abortPipe(hWinUsb, ProtocolConstants::kDapOutEndpoint);
+            }
+            if (api.flushPipe)
+            {
+                (void)api.flushPipe(hWinUsb, ProtocolConstants::kDapInEndpoint);
+            }
+        }
+    }
+#endif
+}
+
+int UsbBulkTransport::drainInPipe(int maxPackets, int packetTimeoutMs)
+{
+    if (!isOpen() || maxPackets <= 0)
+    {
+        return 0;
+    }
+    const int pktLen = qMax(64, static_cast<int>(m_openedInfo.maxPacketSize));
+    const int timeout = qMax(1, packetTimeoutMs);
+    int drained = 0;
+    QByteArray discard;
+    for (int i = 0; i < maxPackets; ++i)
+    {
+        if (!bulkRead(discard, pktLen, timeout, nullptr))
+        {
+            break;
+        }
+        ++drained;
+    }
+    return drained;
 }
 
 bool UsbBulkTransport::transferPacket(const QByteArray &request,

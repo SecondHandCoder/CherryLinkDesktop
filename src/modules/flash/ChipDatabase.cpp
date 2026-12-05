@@ -37,6 +37,29 @@ uint32_t parseHexU24(const QString &hex)
     return ok ? (v & 0xFFFFFFU) : 0U;
 }
 
+uint32_t decodeJedecCapacityBytes(uint8_t capCode)
+{
+    if (capCode >= 0x10U && capCode <= 0x19U)
+    {
+        return (1U << capCode);
+    }
+    switch (capCode)
+    {
+    case 0x1AU:
+        return 64U * 1024U * 1024U; // Macronix 512 Mbit
+    case 0x1BU:
+        return 128U * 1024U * 1024U; // Macronix 1 Gbit
+    case 0x20U:
+        return 64U * 1024U * 1024U; // GigaDevice / Winbond / Micron 512 Mbit
+    case 0x21U:
+        return 128U * 1024U * 1024U; // 1 Gbit
+    case 0x22U:
+        return 256U * 1024U * 1024U; // 2 Gbit
+    default:
+        return 0U;
+    }
+}
+
 } // namespace
 
 PinoutMode ChipEntry::busPinoutMode() const
@@ -381,10 +404,27 @@ std::optional<ChipEntry> ChipDatabase::synthesizeSpiChip(uint32_t jedecId,
         c.blockEraseOp = sfdp.blockEraseOp;
         c.addrBytes = sfdp.addrBytes;
         c.fourByteMode = sfdp.fourByteMode;
-        c.readOp = c.fourByteMode ? 0x13U : 0x03U;
-        c.progOp = c.fourByteMode ? 0x12U : 0x02U;
+        if (c.fourByteMode)
+        {
+            c.readOp = (sfdp.has4Bait && sfdp.supportsNative4BRead) ? sfdp.read4BOp : 0x13U;
+            c.progOp = (sfdp.has4Bait && sfdp.supportsNative4BProg) ? sfdp.prog4BOp : 0x12U;
+            if (sfdp.has4Bait && sfdp.supportsNative4BSectorErase)
+            {
+                c.sectorEraseOp = sfdp.sectorErase4BOp;
+            }
+            if (sfdp.has4Bait && sfdp.supportsNative4BBlockErase)
+            {
+                c.blockEraseOp = sfdp.blockErase4BOp;
+            }
+        }
+        else
+        {
+            c.readOp = 0x03U;
+            c.progOp = 0x02U;
+        }
         c.chipEraseOp = 0xC7U;
-        c.wipTimeoutMs = c.fourByteMode ? 150U : 100U;
+        c.wipTimeoutMs =
+            (c.capacityBytes >= 64U * 1024U * 1024U) ? 200U : (c.fourByteMode ? 150U : 100U);
 
         if (dbMatch != nullptr && dbMatch->capacityBytes == sfdp.capacityBytes)
         {
@@ -418,7 +458,8 @@ std::optional<ChipEntry> ChipDatabase::synthesizeSpiChip(uint32_t jedecId,
     }
 
     const uint8_t capCode = static_cast<uint8_t>(maskedId & 0xFFU);
-    if (capCode >= 0x10U && capCode <= 0x1BU)
+    const uint32_t decodedCap = decodeJedecCapacityBytes(capCode);
+    if (decodedCap > 0U)
     {
         ChipEntry c;
         c.category = ChipCategory::SpiFlash;
@@ -426,7 +467,7 @@ std::optional<ChipEntry> ChipDatabase::synthesizeSpiChip(uint32_t jedecId,
         c.name = QStringLiteral("%1 SPI [%2]").arg(c.vendor, jedecHex);
         c.jedecId = maskedId;
         c.jedecIdHex = jedecHex;
-        c.capacityBytes = (1U << capCode);
+        c.capacityBytes = decodedCap;
         c.pageSize = 256U;
         c.sectorSize = 4096U;
         c.blockSize = 65536U;
@@ -437,7 +478,8 @@ std::optional<ChipEntry> ChipDatabase::synthesizeSpiChip(uint32_t jedecId,
         c.sectorEraseOp = c.fourByteMode ? 0x21U : 0x20U;
         c.blockEraseOp = c.fourByteMode ? 0xDCU : 0xD8U;
         c.chipEraseOp = 0xC7U;
-        c.wipTimeoutMs = c.fourByteMode ? 150U : 100U;
+        c.wipTimeoutMs =
+            (c.capacityBytes >= 64U * 1024U * 1024U) ? 200U : (c.fourByteMode ? 150U : 100U);
         return c;
     }
 

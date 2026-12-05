@@ -86,7 +86,7 @@ inline constexpr uint32_t kChipSramEnd = 0x20008000U;
 
 inline constexpr const char *kDefaultGithubRepo = "SecondHandCoder/CherryLink";
 inline constexpr const char *kDefaultDesktopGithubRepo = "SecondHandCoder/CherryLinkDesktop";
-inline constexpr const char *kDesktopVersionTag = "v20261203";
+inline constexpr const char *kDesktopVersionTag = "v20261205";
 inline constexpr const char *kGithubApiLatestTemplate =
     "https://api.github.com/repos/%1/releases/latest";
 } // namespace ProtocolConstants

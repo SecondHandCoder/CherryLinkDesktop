@@ -232,4 +232,76 @@ mod tests {
             Some("STM32H743VI")
         );
     }
+
+    fn make_srec_line(rec_type: char, addr: u32, addr_bytes: usize, data: &[u8]) -> String {
+        let count = (addr_bytes + data.len() + 1) as u8;
+        let mut raw = Vec::with_capacity(1 + addr_bytes + data.len());
+        raw.push(count);
+        for shift in (0..addr_bytes).rev() {
+            raw.push(((addr >> (shift * 8)) & 0xFF) as u8);
+        }
+        raw.extend_from_slice(data);
+        let sum: u8 = raw.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        let csum = !sum;
+        raw.push(csum);
+        let mut s = format!("S{rec_type}");
+        for b in raw {
+            s.push_str(&format!("{b:02X}"));
+        }
+        s
+    }
+
+    #[test]
+    fn test_srec_parse_and_load_segments() {
+        // S0 + two discontinuous S3 segments at 0x08000000 and 0x08000008 + S5 + S7
+        let srec_text = [
+            make_srec_line('0', 0x0000, 2, b"test.srec"),
+            make_srec_line('3', 0x0800_0000, 4, &[0x11, 0x22, 0x33, 0x44]),
+            make_srec_line('3', 0x0800_0008, 4, &[0xAA, 0xBB, 0xCC, 0xDD]),
+            make_srec_line('5', 0x0002, 2, &[]),
+            make_srec_line('7', 0x0800_0000, 4, &[]),
+        ]
+        .join("\n");
+
+        let segs = session::parse_srec_segments(&srec_text).expect("parse S3/S7 SREC");
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0], (0x0800_0000, vec![0x11, 0x22, 0x33, 0x44]));
+        assert_eq!(segs[1], (0x0800_0008, vec![0xAA, 0xBB, 0xCC, 0xDD]));
+
+        let (base, flat) = session::flatten_segments(&segs, 1024 * 1024).expect("flatten SREC");
+        assert_eq!(base, 0x0800_0000);
+        assert_eq!(&flat[0..4], &[0x11, 0x22, 0x33, 0x44]);
+        assert_eq!(&flat[4..8], &[0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(&flat[8..12], &[0xAA, 0xBB, 0xCC, 0xDD]);
+
+        // S1/S9 (16-bit) and S2/S8 (24-bit)
+        let s19 = [
+            make_srec_line('1', 0x0100, 2, &[0x5A, 0xA5]),
+            make_srec_line('9', 0x0100, 2, &[]),
+        ]
+        .join("\n");
+        let segs_s19 = session::parse_srec_segments(&s19).expect("parse S1/S9");
+        assert_eq!(segs_s19, vec![(0x0100, vec![0x5A, 0xA5])]);
+
+        let s28 = [
+            make_srec_line('2', 0x12_3400, 3, &[0xDE, 0xAD]),
+            make_srec_line('8', 0x12_3400, 3, &[]),
+        ]
+        .join("\n");
+        let segs_s28 = session::parse_srec_segments(&s28).expect("parse S2/S8");
+        assert_eq!(segs_s28, vec![(0x12_3400, vec![0xDE, 0xAD])]);
+
+        // Bad checksum must fail
+        let bad_srec = "S1050000AABB00\nS9030000FC\n";
+        assert!(session::parse_srec_segments(bad_srec).is_err());
+
+        // Plain BIN starting with ASCII 'S' must still be classified as BIN
+        let tmp_bin = env::temp_dir().join("cherrylink_srec_guard_test.bin");
+        std::fs::write(&tmp_bin, b"STM32_BIN_DATA_PAYLOAD").expect("write tmp bin");
+        let (fmt, bin_segs) =
+            session::load_firmware_segments(&tmp_bin, 0x0800_0000).expect("load guard bin");
+        let _ = std::fs::remove_file(&tmp_bin);
+        assert_eq!(fmt, "BIN");
+        assert_eq!(bin_segs, vec![(0x0800_0000, b"STM32_BIN_DATA_PAYLOAD".to_vec())]);
+    }
 }

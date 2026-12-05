@@ -45,6 +45,8 @@ public:
 
     bool bulkWrite(const QByteArray &data, int timeoutMs, int *transferredOut = nullptr, QString *errorOut = nullptr);
     bool bulkRead(QByteArray &outData, int maxLen, int timeoutMs, QString *errorOut = nullptr);
+    void abortAndFlushPipes();
+    int drainInPipe(int maxPackets = 16, int packetTimeoutMs = 100);
 
     /**
      * @brief 标准 CMSIS-DAP / Bootloader 一问一答报文收发（自动吸收满包 ZLP）

@@ -31,6 +31,15 @@ public:
         uint8_t blockEraseOp = 0xD8U;
         uint8_t addrBytes = 3;
         bool fourByteMode = false;
+        bool has4Bait = false;
+        uint8_t read4BOp = 0x13U;
+        uint8_t prog4BOp = 0x12U;
+        uint8_t sectorErase4BOp = 0x21U;
+        uint8_t blockErase4BOp = 0xDCU;
+        bool supportsNative4BRead = false;
+        bool supportsNative4BProg = false;
+        bool supportsNative4BSectorErase = false;
+        bool supportsNative4BBlockErase = false;
     };
     static constexpr uint8_t kVendorCmdProg = 0x82U;
     static constexpr uint8_t kCmdTransferAbort = 0x07U;
@@ -128,12 +137,18 @@ public:
     // 25/95 SPI
     static bool spiXfer(UsbBulkTransport &transport, bool keepCs, const QByteArray &txData,
                         uint16_t rxLen, QByteArray &rxOut, QString *errorOut = nullptr);
+    static bool spiRecoverAndWake(UsbBulkTransport &transport, QString *errorOut = nullptr);
     static bool spiReadJedecId(UsbBulkTransport &transport, uint32_t &jedecIdOut,
                                QString *errorOut = nullptr);
+    static bool spiReadRems(UsbBulkTransport &transport, uint16_t &remsOut,
+                            QString *errorOut = nullptr);
+    static bool spiReadStatusReg(UsbBulkTransport &transport, uint8_t cmd, uint8_t &srOut,
+                                 QString *errorOut = nullptr);
     static bool parseSfdpTables(const QByteArray &headerAndParamHeaders,
                                 const QByteArray &bfptData,
                                 SfdpInfo &outInfo,
-                                QString *errorOut = nullptr);
+                                QString *errorOut = nullptr,
+                                const QByteArray &fourBaitData = QByteArray());
     static bool spiReadSfdp(UsbBulkTransport &transport,
                             SfdpInfo &outInfo,
                             QString *errorOut = nullptr);
@@ -153,9 +168,10 @@ public:
                                QString *errorOut = nullptr);
     static bool spiErase(UsbBulkTransport &transport, uint8_t eraseOp, uint8_t addrBytes,
                          uint32_t addr, uint32_t timeoutMs, QString *errorOut = nullptr);
+    static int calcSpiCrcTimeoutMs(uint32_t totalLen, uint32_t clkHz);
     static bool spiCrc32(UsbBulkTransport &transport, uint8_t readOp, uint8_t addrBytes,
                          uint8_t dummyBytes, uint32_t addr, uint32_t totalLen,
-                         uint32_t &crcOut, QString *errorOut = nullptr);
+                         uint32_t &crcOut, QString *errorOut = nullptr, int timeoutMs = 60000);
 
     // 24xx I2C
     static bool i2cProbe(UsbBulkTransport &transport, uint8_t dev7b, bool &ackedOut,

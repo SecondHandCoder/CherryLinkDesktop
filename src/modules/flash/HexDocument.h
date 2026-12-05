@@ -48,7 +48,7 @@ public:
     std::optional<uint32_t> redo();
 
     bool loadFromFile(const QString &filePath, uint32_t padToSize = 0,
-                      QString *errorOut = nullptr);
+                      QString *errorOut = nullptr, uint32_t *baseAddressOut = nullptr);
     bool saveToFile(const QString &filePath, QString *errorOut = nullptr,
                     uint32_t baseAddress = 0U) const;
 

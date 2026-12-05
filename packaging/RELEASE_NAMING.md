@@ -4,11 +4,11 @@
 
 ## 1. 桌面端安装包 (`SecondHandCoder/CherryLinkDesktop`)
 
-| 目标平台 | 安装包文件名格式 | 示例 (`v20261203`) | 在线自更新行为 |
+| 目标平台 | 安装包文件名格式 | 示例 (`v20261205`) | 在线自更新行为 |
 | --- | --- | --- | --- |
-| Windows 7 SP1 / 8 / 8.1 (x64) | `CherryLinkDesktop-Win7-Setup-<tag>.exe` | `CherryLinkDesktop-Win7-Setup-v20261203.exe` | 校验 `MZ` 头后等待主进程退出，以 `/D=<当前安装目录>` 启动安装程序原地覆盖更新 |
-| Windows 10 / 11 (x64) | `CherryLinkDesktop-Win10-Setup-<tag>.exe` | `CherryLinkDesktop-Win10-Setup-v20261203.exe` | 校验 `MZ` 头后等待主进程退出，以 `/D=<当前安装目录>` 启动安装程序原地覆盖更新 |
-| Ubuntu / Debian (`x86_64`) | `CherryLinkDesktop-Ubuntu-amd64-<tag>.deb` | `CherryLinkDesktop-Ubuntu-amd64-v20261203.deb` | 校验 Debian `!<arch>\n` 归档头后退出主进程，通过 `pkexec apt-get install -y --reinstall`（回退 `dpkg -i`）完成更新并自动重启 |
+| Windows 7 SP1 / 8 / 8.1 (x64) | `CherryLinkDesktop-Win7-Setup-<tag>.exe` | `CherryLinkDesktop-Win7-Setup-v20261205.exe` | 校验 `MZ` 头后等待主进程退出，以 `/D=<当前安装目录>` 启动安装程序原地覆盖更新 |
+| Windows 10 / 11 (x64) | `CherryLinkDesktop-Win10-Setup-<tag>.exe` | `CherryLinkDesktop-Win10-Setup-v20261205.exe` | 校验 `MZ` 头后等待主进程退出，以 `/D=<当前安装目录>` 启动安装程序原地覆盖更新 |
+| Ubuntu / Debian (`x86_64`) | `CherryLinkDesktop-Ubuntu-amd64-<tag>.deb` | `CherryLinkDesktop-Ubuntu-amd64-v20261205.deb` | 校验 Debian `!<arch>\n` 归档头后退出主进程，通过 `pkexec apt-get install -y --reinstall`（回退 `dpkg -i`）完成更新并自动重启 |
 
 ### 平台与版本分流规则
 

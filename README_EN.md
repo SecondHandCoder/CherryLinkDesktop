@@ -77,11 +77,11 @@ cmake --build build -j
 
 - **Windows 7 & Windows 10 NSIS Installers** (PowerShell on Windows with Qt 5.15 / MSYS2 UCRT64 / Rust / NSIS installed):
   ```powershell
-  powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1 -Target All -VersionTag v20261203
+  powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1 -Target All -VersionTag v20261205
   ```
 - **Ubuntu / Debian `.deb` Package** (Ubuntu / WSL2):
   ```bash
-  bash packaging/linux/build_ubuntu_deb.sh v20261203
+  bash packaging/linux/build_ubuntu_deb.sh v20261205
   ```
 
 Generated installers are placed in `dist/`. See [packaging/RELEASE_NAMING.md](packaging/RELEASE_NAMING.md) for release asset naming conventions.

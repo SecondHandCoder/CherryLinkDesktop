@@ -63,7 +63,7 @@
     <message><source>Import IAR (.board/.out)</source><translation>导入 IAR 算法</translation></message>
     <message><source>No algorithm selected — Stage 6 will load Keil/IAR flash algorithms.</source><translation>尚未选择烧写算法 — 阶段 6 将支持本地算法包解析与持久索引。</translation></message>
     <message><source>Firmware &amp; Flash Operations</source><translation>固件文件与烧写操作</translation></message>
-    <message><source>Select firmware (.bin / .hex / .elf)...</source><translation>选择待烧写固件文件（.bin / .hex / .elf）...</translation></message>
+    <message><source>Select or drop firmware (.bin / .hex / .srec / .s19 / .elf)...</source><translation>选择或拖入待烧写固件文件（.bin / .hex / .srec / .s19 / .elf）...</translation></message>
     <message><source>Browse...</source><translation>浏览...</translation></message>
     <message><source>Base Addr:</source><translation>基地址:</translation></message>
     <message><source>Full Erase</source><translation>全片擦除</translation></message>
@@ -97,7 +97,7 @@
     <message><source>Importing IAR algorithm...</source><translation>正在解析导入 IAR 算法...</translation></message>
     <message><source>Imported %1 IAR loader entry(s).</source><translation>成功导入 %1 条 IAR Flash 算法索引。</translation></message>
     <message><source>Select Target Firmware</source><translation>选择目标固件文件</translation></message>
-    <message><source>Firmware Files (*.bin *.hex *.elf *.axf);;All Files (*.*)</source><translation>固件镜像 (*.bin *.hex *.elf *.axf);;所有文件 (*.*)</translation></message>
+    <message><source>Firmware Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot *.elf *.axf *.out);;Intel HEX (*.hex *.ihex *.ihx);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;ELF / AXF (*.elf *.axf *.out);;Binary (*.bin);;All Files (*.*)</source><translation>固件镜像 (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot *.elf *.axf *.out);;Intel HEX (*.hex *.ihex *.ihx);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;ELF / AXF (*.elf *.axf *.out);;二进制文件 (*.bin);;所有文件 (*.*)</translation></message>
     <message><source>Selected firmware: %1</source><translation>已选择固件: %1</translation></message>
     <message><source>Confirm Full Erase</source><translation>确认全片擦除</translation></message>
     <message><source>Erase entire target Flash memory on %1?</source><translation>确认全片擦除 %1 的目标 Flash 存储区？</translation></message>
@@ -159,11 +159,11 @@
     <message><source>Fill 0xFF</source><translation>填充 0xFF</translation></message>
     <message><source>Probing...</source><translation>探测中...</translation></message>
     <message><source>Load Firmware / EEPROM Image</source><translation>加载固件或 EEPROM 镜像</translation></message>
-    <message><source>Binary &amp; Intel HEX (*.bin *.hex);;All Files (*.*)</source><translation>二进制与 Intel HEX (*.bin *.hex);;所有文件 (*.*)</translation></message>
+    <message><source>Firmware &amp; Image Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot);;Binary (*.bin);;Intel HEX (*.hex *.ihex *.ihx);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;All Files (*.*)</source><translation>固件与镜像文件 (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot);;二进制文件 (*.bin);;Intel HEX (*.hex *.ihex *.ihx);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;所有文件 (*.*)</translation></message>
     <message><source>Load Failed</source><translation>加载失败</translation></message>
     <message><source>Loaded %1 (%2 bytes)</source><translation>已加载 %1（%2 字节）</translation></message>
     <message><source>Save Buffer to File</source><translation>保存缓冲区至文件</translation></message>
-    <message><source>Binary File (*.bin);;Intel HEX (*.hex);;All Files (*.*)</source><translation>二进制文件 (*.bin);;Intel HEX (*.hex);;所有文件 (*.*)</translation></message>
+    <message><source>Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;Motorola S19 (*.s19);;All Files (*.*)</source><translation>二进制文件 (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;Motorola S19 (*.s19);;所有文件 (*.*)</translation></message>
     <message><source>Save Failed</source><translation>保存失败</translation></message>
     <message><source>Saved to %1</source><translation>已保存至 %1</translation></message>
     <message><source>Confirm Chip Erase</source><translation>确认全片擦除</translation></message>
@@ -322,6 +322,8 @@
 <context>
     <name>CherryLink::HexEditorWidget</name>
     <message><source>Fill Selection...</source><translation>填充选区...</translation></message>
+    <message><source>No flash buffer loaded. Drop a file here to load.</source><translation>当前未加载缓冲区，可将文件拖入此处加载。</translation></message>
+    <message><source>Drop file to load</source><translation>松开即可加载文件</translation></message>
 </context>
 <context>
     <name>CherryLink::FlashPage</name>
@@ -373,7 +375,7 @@
     <message><source>Imported %1 J-Flash target(s) successfully.</source><translation>成功导入 %1 个 J-Flash 目标型号与算法。</translation></message>
     <message><source>Full Chip Erase</source><translation>整片擦除</translation></message>
     <message><source>Read</source><translation>读取</translation></message>
-    <message><source>Binary File (*.bin);;Intel HEX (*.hex);;All Files (*.*)</source><translation>二进制文件 (*.bin);;Intel HEX (*.hex);;所有文件 (*.*)</translation></message>
+    <message><source>Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;Motorola S19 (*.s19);;All Files (*.*)</source><translation>二进制文件 (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;Motorola S19 (*.s19);;所有文件 (*.*)</translation></message>
     <message><source>Save Failed</source><translation>保存失败</translation></message>
     <message><source>Program Erase:</source><translation>写入擦除:</translation></message>
     <message><source>Loaded File Data</source><translation>导入文件数据</translation></message>
