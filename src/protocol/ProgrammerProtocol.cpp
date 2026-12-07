@@ -2,6 +2,7 @@
 
 #include "transport/UsbBulkTransport.h"
 
+#include <QElapsedTimer>
 #include <QThread>
 #include <cstring>
 
@@ -516,6 +517,264 @@ bool ProgrammerProtocol::spiReadStatusReg(UsbBulkTransport &transport, uint8_t c
         return false;
     }
     srOut = static_cast<uint8_t>(rx[0]);
+    return true;
+}
+
+uint8_t ProgrammerProtocol::spiSr1ProtectMask(uint8_t manufacturerId)
+{
+    // Macronix (0xC2) and ISSI (0x9D) place QE at SR1 bit6 (0x40); preserve it.
+    if (manufacturerId == 0xC2U || manufacturerId == 0x9DU)
+    {
+        return 0xBCU;
+    }
+    // Winbond (0xEF), GigaDevice (0xC8), etc. place QE in SR2 bit1; SR1 bits [7:2] are protection bits.
+    return 0xFCU;
+}
+
+bool ProgrammerProtocol::isSpiStatusProtected(uint8_t manufacturerId, uint8_t sr1,
+                                              uint8_t sr2, bool sr2Valid)
+{
+    if ((sr1 & spiSr1ProtectMask(manufacturerId)) != 0U)
+    {
+        return true;
+    }
+    if (sr2Valid && sr2 != 0xFFU && manufacturerId != 0xC2U && manufacturerId != 0x9DU &&
+        (sr2 & 0x40U) != 0U)
+    {
+        // SR2.bit6 (CMP=1) inverts BP protection on Winbond/GigaDevice parts
+        return true;
+    }
+    return false;
+}
+
+namespace
+{
+bool spiWaitWipReady(UsbBulkTransport &transport, int timeoutMs,
+                     uint8_t *sr1Out = nullptr, QString *errorOut = nullptr)
+{
+    QElapsedTimer timer;
+    timer.start();
+    uint8_t sr1 = 0U;
+    while (true)
+    {
+        if (!ProgrammerProtocol::spiReadStatusReg(transport, 0x05U, sr1, errorOut))
+        {
+            return false;
+        }
+        if ((sr1 & 0x01U) == 0U)
+        {
+            if (sr1Out)
+            {
+                *sr1Out = sr1;
+            }
+            return true;
+        }
+        if (timer.elapsed() >= timeoutMs)
+        {
+            if (sr1Out)
+            {
+                *sr1Out = sr1;
+            }
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("SPI Flash busy (WIP=1) timed out (SR1=0x%1)")
+                                .arg(sr1, 2, 16, QLatin1Char('0'))
+                                .toUpper();
+            }
+            return false;
+        }
+        QThread::msleep(1);
+    }
+}
+} // namespace
+
+bool ProgrammerProtocol::spiUnlockProtection(UsbBulkTransport &transport,
+                                             uint8_t manufacturerId,
+                                             bool *wasProtectedOut,
+                                             uint8_t *sr1BeforeOut,
+                                             uint8_t *sr2BeforeOut,
+                                             QString *errorOut)
+{
+    if (wasProtectedOut)
+    {
+        *wasProtectedOut = false;
+    }
+    if (sr1BeforeOut)
+    {
+        *sr1BeforeOut = 0U;
+    }
+    if (sr2BeforeOut)
+    {
+        *sr2BeforeOut = 0U;
+    }
+
+    uint8_t sr1 = 0U;
+    if (!spiWaitWipReady(transport, 1000, &sr1, errorOut))
+    {
+        return false;
+    }
+
+    uint8_t sr2 = 0U;
+    uint8_t sr3 = 0U;
+    const bool sr2Ok = spiReadStatusReg(transport, 0x35U, sr2, nullptr);
+    const bool sr3Ok = spiReadStatusReg(transport, 0x15U, sr3, nullptr);
+    if (sr1BeforeOut)
+    {
+        *sr1BeforeOut = sr1;
+    }
+    if (sr2BeforeOut)
+    {
+        *sr2BeforeOut = sr2Ok ? sr2 : 0U;
+    }
+
+    const uint8_t protectMask = spiSr1ProtectMask(manufacturerId);
+    const bool sr2Supported =
+        sr2Ok && (sr2 != 0xFFU) && (manufacturerId != 0xC2U) && (manufacturerId != 0x9DU);
+    const bool needCmpClear = sr2Supported && ((sr2 & 0x40U) != 0U);
+    const bool needSr1Clear = (sr1 & protectMask) != 0U;
+    const bool wpsActive = sr3Ok && (sr3 != 0xFFU) && ((sr3 & 0x04U) != 0U);
+
+    if (wasProtectedOut)
+    {
+        *wasProtectedOut = needSr1Clear || needCmpClear || wpsActive;
+    }
+
+    QByteArray rx;
+    auto sendSimpleCmd = [&](uint8_t opcode) -> bool {
+        return spiXfer(transport, false, QByteArray(1, static_cast<char>(opcode)), 0, rx, errorOut);
+    };
+    auto sendRegWrite1 = [&](uint8_t enableCmd, uint8_t writeCmd, uint8_t val) -> bool {
+        if (!sendSimpleCmd(enableCmd))
+        {
+            return false;
+        }
+        QByteArray tx(2, '\0');
+        tx[0] = static_cast<char>(writeCmd);
+        tx[1] = static_cast<char>(val);
+        return spiXfer(transport, false, tx, 0, rx, errorOut);
+    };
+    auto sendRegWrite2 = [&](uint8_t enableCmd, uint8_t v1, uint8_t v2) -> bool {
+        if (!sendSimpleCmd(enableCmd))
+        {
+            return false;
+        }
+        QByteArray tx(3, '\0');
+        tx[0] = static_cast<char>(0x01U);
+        tx[1] = static_cast<char>(v1);
+        tx[2] = static_cast<char>(v2);
+        return spiXfer(transport, false, tx, 0, rx, errorOut);
+    };
+
+    const uint8_t targetSr1 = static_cast<uint8_t>(sr1 & ~protectMask & 0xFCU);
+    if (needSr1Clear)
+    {
+        if (!sendRegWrite1(0x06U, 0x01U, targetSr1))
+        {
+            return false;
+        }
+        uint8_t sr1Cur = 0U;
+        if (!spiWaitWipReady(transport, 1000, &sr1Cur, errorOut))
+        {
+            return false;
+        }
+        if ((sr1Cur & protectMask) != 0U)
+        {
+            if (!sendRegWrite1(0x50U, 0x01U, targetSr1))
+            {
+                return false;
+            }
+            QThread::msleep(2);
+        }
+    }
+
+    if (needCmpClear)
+    {
+        const uint8_t targetSr2 = static_cast<uint8_t>(sr2 & ~0x40U);
+        if (!sendRegWrite1(0x06U, 0x31U, targetSr2))
+        {
+            return false;
+        }
+        if (!spiWaitWipReady(transport, 1000, nullptr, errorOut))
+        {
+            return false;
+        }
+        uint8_t sr2Cur = 0U;
+        (void)spiReadStatusReg(transport, 0x35U, sr2Cur, nullptr);
+        if ((sr2Cur & 0x40U) != 0U)
+        {
+            if (!sendRegWrite2(0x06U, targetSr1, targetSr2))
+            {
+                return false;
+            }
+            if (!spiWaitWipReady(transport, 1000, nullptr, errorOut))
+            {
+                return false;
+            }
+            (void)spiReadStatusReg(transport, 0x35U, sr2Cur, nullptr);
+            if ((sr2Cur & 0x40U) != 0U)
+            {
+                if (!sendRegWrite1(0x50U, 0x31U, targetSr2))
+                {
+                    return false;
+                }
+                QThread::msleep(2);
+            }
+        }
+    }
+
+    // Also issue Global Block/Sector Unlock (0x98) for WPS=1 / individual-block-lock flashes
+    if (sendSimpleCmd(0x06U))
+    {
+        (void)sendSimpleCmd(0x98U);
+        (void)spiWaitWipReady(transport, 200, nullptr, nullptr);
+        (void)sendSimpleCmd(0x04U);
+    }
+
+    uint8_t sr1Final = 0U;
+    if (!spiReadStatusReg(transport, 0x05U, sr1Final, errorOut))
+    {
+        return false;
+    }
+    uint8_t sr2Final = 0U;
+    const bool sr2FinalOk =
+        sr2Supported && spiReadStatusReg(transport, 0x35U, sr2Final, nullptr);
+    if (isSpiStatusProtected(manufacturerId, sr1Final, sr2Final, sr2FinalOk))
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral(
+                            "SPI Flash is write-protected and cannot be unlocked "
+                            "(SR1=0x%1, SR2=0x%2). Check WP# pin (Pin 9 on SOP16) or OTP lock.")
+                            .arg(sr1Final, 2, 16, QLatin1Char('0'))
+                            .arg(sr2FinalOk ? sr2Final : sr2, 2, 16, QLatin1Char('0'))
+                            .toUpper();
+        }
+        return false;
+    }
+
+    if (!sendSimpleCmd(0x06U))
+    {
+        return false;
+    }
+    uint8_t srWel = 0U;
+    if (!spiReadStatusReg(transport, 0x05U, srWel, errorOut))
+    {
+        return false;
+    }
+    (void)sendSimpleCmd(0x04U);
+    if ((srWel & 0x02U) == 0U)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral(
+                            "SPI Write Enable (0x06) did not set WEL (SR1=0x%1). "
+                            "Check SPI wiring, CS#, or hardware write protection.")
+                            .arg(srWel, 2, 16, QLatin1Char('0'))
+                            .toUpper();
+        }
+        return false;
+    }
+
     return true;
 }
 

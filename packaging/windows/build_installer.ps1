@@ -1,7 +1,7 @@
 param(
     [ValidateSet("Win7", "Win10", "All")]
     [string]$Target = "All",
-    [string]$VersionTag = "v20261205",
+    [string]$VersionTag = "v20261207",
     [string]$Qt5Root = "C:\Qt\5.15.2\mingw81_64",
     [string]$Mingw810Bin = "C:\Qt\Tools\mingw810_64\bin",
     [string]$LibusbWin7Dir = "C:\Qt\Tools\libusb-1.0",

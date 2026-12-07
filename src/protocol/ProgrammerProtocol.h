@@ -144,6 +144,15 @@ public:
                             QString *errorOut = nullptr);
     static bool spiReadStatusReg(UsbBulkTransport &transport, uint8_t cmd, uint8_t &srOut,
                                  QString *errorOut = nullptr);
+    static uint8_t spiSr1ProtectMask(uint8_t manufacturerId);
+    static bool isSpiStatusProtected(uint8_t manufacturerId, uint8_t sr1,
+                                     uint8_t sr2 = 0U, bool sr2Valid = false);
+    static bool spiUnlockProtection(UsbBulkTransport &transport,
+                                    uint8_t manufacturerId = 0U,
+                                    bool *wasProtectedOut = nullptr,
+                                    uint8_t *sr1BeforeOut = nullptr,
+                                    uint8_t *sr2BeforeOut = nullptr,
+                                    QString *errorOut = nullptr);
     static bool parseSfdpTables(const QByteArray &headerAndParamHeaders,
                                 const QByteArray &bfptData,
                                 SfdpInfo &outInfo,

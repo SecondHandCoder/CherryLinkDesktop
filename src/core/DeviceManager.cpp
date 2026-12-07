@@ -602,6 +602,14 @@ public slots:
             {
                 ok = true;
                 val = jedecOk ? jedec : 0U;
+                const uint8_t mfgId = static_cast<uint8_t>((val >> 16) & 0xFFU);
+                uint8_t sr1 = 0U;
+                uint8_t sr2 = 0U;
+                const bool sr1Ok = ProgrammerProtocol::spiReadStatusReg(m_transport, 0x05U, sr1, nullptr);
+                const bool sr2Ok = ProgrammerProtocol::spiReadStatusReg(m_transport, 0x35U, sr2, nullptr);
+                const bool sr2Valid = sr2Ok && (sr2 != 0xFFU);
+                const bool isProtected = sr1Ok && ProgrammerProtocol::isSpiStatusProtected(
+                                                      mfgId, sr1, sr2, sr2Valid);
                 const QString jedecText =
                     QStringLiteral("JEDEC 0x%1").arg(val, 6, 16, QLatin1Char('0')).toUpper();
                 if (sfdp.valid)
@@ -611,22 +619,52 @@ public slots:
                                   .arg(sfdp.majorRev)
                                   .arg(sfdp.minorRev)
                                   .arg(ChipEntry::formatCapacity(sfdp.capacityBytes));
+                    if (isProtected)
+                    {
+                        summary += sr2Valid && ((sr2 & 0x40U) != 0U)
+                                       ? QStringLiteral(" | Protected (SR1=0x%1, SR2=0x%2)")
+                                             .arg(sr1, 2, 16, QLatin1Char('0'))
+                                             .arg(sr2, 2, 16, QLatin1Char('0'))
+                                             .toUpper()
+                                       : QStringLiteral(" | Protected (SR1=0x%1)")
+                                             .arg(sr1, 2, 16, QLatin1Char('0'))
+                                             .toUpper();
+                    }
                     AppLog::instance().info(
                         QStringLiteral("Flash"),
-                        QStringLiteral("SPI identify OK @ %1 Hz: %2 (4B=%3, 4BAIT=%4)")
+                        QStringLiteral("SPI identify OK @ %1 Hz: %2 (4B=%3, 4BAIT=%4, SR1=%5, SR2=%6)")
                             .arg(clkHz)
                             .arg(summary)
                             .arg(sfdp.fourByteMode ? 1 : 0)
-                            .arg(sfdp.has4Bait ? 1 : 0));
+                            .arg(sfdp.has4Bait ? 1 : 0)
+                            .arg(sr1Ok ? QStringLiteral("0x%1").arg(sr1, 2, 16, QLatin1Char('0')).toUpper()
+                                       : QStringLiteral("ERR"))
+                            .arg(sr2Ok ? QStringLiteral("0x%1").arg(sr2, 2, 16, QLatin1Char('0')).toUpper()
+                                       : QStringLiteral("ERR")));
                 }
                 else
                 {
                     summary = QStringLiteral("%1 (no SFDP)").arg(jedecText);
+                    if (isProtected)
+                    {
+                        summary += sr2Valid && ((sr2 & 0x40U) != 0U)
+                                       ? QStringLiteral(" | Protected (SR1=0x%1, SR2=0x%2)")
+                                             .arg(sr1, 2, 16, QLatin1Char('0'))
+                                             .arg(sr2, 2, 16, QLatin1Char('0'))
+                                             .toUpper()
+                                       : QStringLiteral(" | Protected (SR1=0x%1)")
+                                             .arg(sr1, 2, 16, QLatin1Char('0'))
+                                             .toUpper();
+                    }
                     AppLog::instance().warning(
                         QStringLiteral("Flash"),
-                        QStringLiteral("SPI identify partial @ %1 Hz: %2 (SFDP error: %3)")
+                        QStringLiteral("SPI identify partial @ %1 Hz: %2 (SFDP error: %3, SR1=%4, SR2=%5)")
                             .arg(clkHz)
-                            .arg(jedecText, sfdpErr));
+                            .arg(jedecText, sfdpErr)
+                            .arg(sr1Ok ? QStringLiteral("0x%1").arg(sr1, 2, 16, QLatin1Char('0')).toUpper()
+                                       : QStringLiteral("ERR"))
+                            .arg(sr2Ok ? QStringLiteral("0x%1").arg(sr2, 2, 16, QLatin1Char('0')).toUpper()
+                                       : QStringLiteral("ERR")));
                 }
             }
         }
@@ -798,8 +836,73 @@ public slots:
         bool streamErr = false;
         if (chip.category == ChipCategory::SpiFlash)
         {
-            ok = ProgrammerProtocol::spiErase(
-                m_transport, chip.chipEraseOp, 0U, 0U, chipEraseTimeoutMs(chip.capacityBytes), &err);
+            uint8_t mfgId = static_cast<uint8_t>((chip.jedecId >> 16) & 0xFFU);
+            if (mfgId == 0U)
+            {
+                uint32_t liveJedec = 0U;
+                if (ProgrammerProtocol::spiReadJedecId(m_transport, liveJedec, nullptr))
+                {
+                    mfgId = static_cast<uint8_t>((liveJedec >> 16) & 0xFFU);
+                }
+            }
+            bool wasProtected = false;
+            uint8_t sr1Before = 0U;
+            uint8_t sr2Before = 0U;
+            if (!ProgrammerProtocol::spiUnlockProtection(
+                    m_transport, mfgId, &wasProtected, &sr1Before, &sr2Before, &err))
+            {
+                ok = false;
+            }
+            else
+            {
+                if (wasProtected)
+                {
+                    AppLog::instance().info(
+                        QStringLiteral("Flash"),
+                        QStringLiteral("Cleared SPI write protection before erase (SR1=0x%1, SR2=0x%2)")
+                            .arg(sr1Before, 2, 16, QLatin1Char('0'))
+                            .arg(sr2Before, 2, 16, QLatin1Char('0'))
+                            .toUpper());
+                }
+                ok = ProgrammerProtocol::spiErase(
+                    m_transport, chip.chipEraseOp, 0U, 0U, chipEraseTimeoutMs(chip.capacityBytes),
+                    &err);
+                if (ok)
+                {
+                    // Guard against silent chip-erase rejection: spot-check the first 256 bytes.
+                    const uint32_t sampleLen = qMin<uint32_t>(256U, chip.capacityBytes);
+                    QByteArray sample;
+                    QString sampleErr;
+                    if (!ProgrammerProtocol::spiReadStream(
+                            m_transport, chip.readOp, chip.addrBytes, 0U, 0U, sampleLen, sample,
+                            nullptr, {}, &m_flashAbortFlag, &sampleErr))
+                    {
+                        ok = false;
+                        streamErr = true;
+                        err = sampleErr;
+                    }
+                    else
+                    {
+                        for (int idx = 0; idx < sample.size(); ++idx)
+                        {
+                            const uint8_t b = static_cast<uint8_t>(sample[idx]);
+                            if (b != 0xFFU)
+                            {
+                                ok = false;
+                                err = QStringLiteral(
+                                          "Chip erase command returned OK in %1 ms, but address 0x%2 "
+                                          "is still non-blank (0x%3). Flash may be write-protected "
+                                          "(check WP# pin) or chip erase opcode 0x%4 is unsupported.")
+                                          .arg(totalTimer.elapsed())
+                                          .arg(QString::number(idx, 16).rightJustified(6, QLatin1Char('0')).toUpper())
+                                          .arg(QString::number(b, 16).rightJustified(2, QLatin1Char('0')).toUpper())
+                                          .arg(QString::number(chip.chipEraseOp, 16).rightJustified(2, QLatin1Char('0')).toUpper());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
         }
         else if (chip.category == ChipCategory::MicrowireEeprom)
         {
@@ -896,7 +999,37 @@ public slots:
 
         if (chip.category == ChipCategory::SpiFlash)
         {
-            if (fullChipErase)
+            uint8_t mfgId = static_cast<uint8_t>((chip.jedecId >> 16) & 0xFFU);
+            if (mfgId == 0U)
+            {
+                uint32_t liveJedec = 0U;
+                if (ProgrammerProtocol::spiReadJedecId(m_transport, liveJedec, nullptr))
+                {
+                    mfgId = static_cast<uint8_t>((liveJedec >> 16) & 0xFFU);
+                }
+            }
+            bool wasProtected = false;
+            uint8_t sr1Before = 0U;
+            uint8_t sr2Before = 0U;
+            if (!ProgrammerProtocol::spiUnlockProtection(
+                    m_transport, mfgId, &wasProtected, &sr1Before, &sr2Before, &err))
+            {
+                ok = false;
+            }
+            else if (wasProtected)
+            {
+                AppLog::instance().info(
+                    QStringLiteral("Flash"),
+                    QStringLiteral("Cleared SPI write protection before write (SR1=0x%1, SR2=0x%2)")
+                        .arg(sr1Before, 2, 16, QLatin1Char('0'))
+                        .arg(sr2Before, 2, 16, QLatin1Char('0'))
+                        .toUpper());
+            }
+
+            if (!ok)
+            {
+            }
+            else if (fullChipErase)
             {
                 emit flashProgressChanged(2, QStringLiteral("Chip erasing %1...").arg(chip.name), 0.0,
                                           totalTimer.elapsed() / 1000.0);

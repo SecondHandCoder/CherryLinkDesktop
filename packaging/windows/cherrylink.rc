@@ -5,8 +5,8 @@ IDI_ICON1 ICON "cherrylink.ico"
 1 RT_MANIFEST "cherrylink.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 2026,12,5,0
- PRODUCTVERSION 2026,12,5,0
+ FILEVERSION 2026,12,7,0
+ PRODUCTVERSION 2026,12,7,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -23,12 +23,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "SecondHandCoder"
             VALUE "FileDescription", "CherryLink Desktop - CMSIS-DAP v2, Flash/EEPROM Programmer & Serial Tool"
-            VALUE "FileVersion", "2026.12.05.0"
+            VALUE "FileVersion", "2026.12.07.0"
             VALUE "InternalName", "CherryLinkDesktop"
             VALUE "LegalCopyright", "Copyright (C) 2026 SecondHandCoder"
             VALUE "OriginalFilename", "CherryLinkDesktop.exe"
             VALUE "ProductName", "CherryLinkDesktop"
-            VALUE "ProductVersion", "v20261205"
+            VALUE "ProductVersion", "v20261207"
         END
     END
     BLOCK "VarFileInfo"

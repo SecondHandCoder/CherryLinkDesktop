@@ -9,10 +9,10 @@ Unicode True
 !include "Sections.nsh"
 
 !ifndef APP_VERSION_TAG
-  !define APP_VERSION_TAG "v20261205"
+  !define APP_VERSION_TAG "v20261207"
 !endif
 !ifndef APP_FILE_VERSION
-  !define APP_FILE_VERSION "2026.12.05.0"
+  !define APP_FILE_VERSION "2026.12.07.0"
 !endif
 !ifndef INCLUDE_WIN7_DRIVERS
   !define INCLUDE_WIN7_DRIVERS 1
@@ -126,7 +126,7 @@ Function StopRunningApp
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM dap-sidecar.exe'
   Pop $0
-  Sleep 300
+  Sleep 500
   ${If} ${RunningX64}
     ${EnableX64FSRedirection}
   ${EndIf}
@@ -140,6 +140,7 @@ Section "$(STR_SEC_MAIN_NAME)" SecMain
   Call StopRunningApp
 
   SetOutPath "$INSTDIR"
+  SetOverwrite on
   File /r "${DIST_DIR}\*.*"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -207,6 +208,14 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function .onInit
+  SetRegView 64
+  ${If} $INSTDIR == "$PROGRAMFILES64\CherryLinkDesktop"
+    ReadRegStr $R0 HKLM "${APP_REG_KEY}" "InstallDir"
+    ${If} $R0 != ""
+      StrCpy $INSTDIR $R0
+    ${EndIf}
+  ${EndIf}
+
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "$(STR_UNSUPPORTED_ARCH)"
     Abort
@@ -256,7 +265,7 @@ Section "Uninstall"
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM dap-sidecar.exe'
   Pop $0
-  Sleep 300
+  Sleep 500
   ${If} ${RunningX64}
     ${EnableX64FSRedirection}
   ${EndIf}

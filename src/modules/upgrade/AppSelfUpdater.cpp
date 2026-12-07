@@ -406,6 +406,7 @@ QString AppSelfUpdater::buildWindowsUpdateScript(qint64 waitPid,
     QString script;
     QTextStream out(&script);
     out << "@echo off\r\n"
+        << "chcp 65001 >nul\r\n"
         << "setlocal enabledelayedexpansion\r\n"
         << "set \"TARGET_EXE=" << targetExe << "\"\r\n"
         << "set \"INSTALL_DIR=" << installDir << "\"\r\n"
@@ -425,8 +426,20 @@ QString AppSelfUpdater::buildWindowsUpdateScript(qint64 waitPid,
 
     if (isInstallerExe)
     {
-        // NSIS requires /D= to be the last argument and unquoted even when path contains spaces.
-        out << "start \"\" \"%STAGED_FILE%\" /D=" << installDir << "\r\n"
+        // Elevate via UAC, install silently into the running directory (/D= last & unquoted),
+        // wait until file replacement finishes, clean up staged installer, and relaunch updated exe.
+        out << "powershell -NoProfile -ExecutionPolicy Bypass -Command "
+            << "\"$p = Start-Process -FilePath $env:STAGED_FILE "
+            << "-ArgumentList ('/S /D=' + $env:INSTALL_DIR) -Verb RunAs -Wait -PassThru; "
+            << "if ($null -eq $p) { exit 1 } else { exit $p.ExitCode }\"\r\n"
+            << "if errorlevel 1 (\r\n"
+            << "    start \"\" \"%STAGED_FILE%\" /D=" << installDir << "\r\n"
+            << "    endlocal\r\n"
+            << "    del /Q \"%~f0\" >nul 2>&1\r\n"
+            << "    exit /b 1\r\n"
+            << ")\r\n"
+            << "del /Q \"%STAGED_FILE%\" >nul 2>&1\r\n"
+            << "start \"\" \"%TARGET_EXE%\"\r\n"
             << "endlocal\r\n"
             << "del /Q \"%~f0\" >nul 2>&1\r\n";
         return script;
@@ -673,7 +686,7 @@ AppSelfUpdater::StageResult AppSelfUpdater::stageAndLaunchSelfUpdate(
 #ifdef Q_OS_WIN
         const bool started = QProcess::startDetached(
             QStringLiteral("cmd.exe"),
-            {QStringLiteral("/C"), QDir::toNativeSeparators(scriptPath)});
+            {QStringLiteral("/D"), QStringLiteral("/C"), QDir::toNativeSeparators(scriptPath)});
 #else
         const bool started = QProcess::startDetached(
             QStringLiteral("/bin/sh"), {scriptPath});
