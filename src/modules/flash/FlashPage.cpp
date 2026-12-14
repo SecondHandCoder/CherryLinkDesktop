@@ -188,7 +188,7 @@ FlashPage::FlashPage(QWidget *parent)
     m_verifyBtn = new QPushButton(m_editorCard);
     m_blankBtn = new QPushButton(m_editorCard);
     m_autoEraseVerifyCheck = new QCheckBox(m_editorCard);
-    m_autoEraseVerifyCheck->setChecked(false);
+    m_autoEraseVerifyCheck->setChecked(true);
     m_abortBtn = new QPushButton(m_editorCard);
     m_abortBtn->setProperty("variant", QStringLiteral("danger"));
     m_abortBtn->setEnabled(false);

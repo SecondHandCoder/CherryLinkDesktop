@@ -77,6 +77,24 @@ bool checkProgReplyHeader(const QByteArray &resp, uint8_t expectedSub, int minLe
     return true;
 }
 
+QByteArray buildIsdStreamReq(uint8_t subCmd, uint8_t opcode, uint8_t addrBytes,
+                               uint8_t flags, uint16_t delayUs, uint16_t timeoutMs,
+                               uint32_t addr, uint32_t totalLen)
+{
+    QByteArray req;
+    req.reserve(17);
+    req.append(static_cast<char>(ProgrammerProtocol::kVendorCmdProg));
+    req.append(static_cast<char>(subCmd));
+    req.append(static_cast<char>(opcode));
+    req.append(static_cast<char>(addrBytes));
+    req.append(static_cast<char>(flags));
+    appendU16Le(req, delayUs);
+    appendU16Le(req, timeoutMs);
+    appendU32Le(req, addr);
+    appendU32Le(req, totalLen);
+    return req;
+}
+
 bool isAborted(const std::atomic_bool *flag)
 {
     return flag && flag->load();
@@ -106,6 +124,8 @@ QString ProgrammerProtocol::statusToString(uint8_t status)
         return QStringLiteral("PROG_STATUS_ERR_USB (USB stream framing error)");
     case ErrUnsup:
         return QStringLiteral("PROG_STATUS_ERR_UNSUP (Unsupported command)");
+    case ErrChip:
+        return QStringLiteral("PROG_STATUS_ERR_CHIP (ISD2360 INT error latched)");
     default:
         return QStringLiteral("Unknown status");
     }
@@ -383,6 +403,59 @@ QByteArray ProgrammerProtocol::buildMwCrc32Req(uint8_t addrBits, bool org16Bit, 
     req.append(static_cast<char>(org16Bit ? 1 : 0));
     appendU16Le(req, startAddr);
     appendU16Le(req, count);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildIsdXferReq(uint8_t flags, const QByteArray &txData)
+{
+    const uint16_t len = static_cast<uint16_t>(txData.size());
+    QByteArray req;
+    req.reserve(5 + txData.size());
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubIsdXfer));
+    req.append(static_cast<char>(flags));
+    appendU16Le(req, len);
+    req.append(txData);
+    return req;
+}
+
+QByteArray ProgrammerProtocol::buildIsdReadStreamReq(uint8_t opcode, uint8_t addrBytes,
+                                                     uint8_t flags, uint16_t addrDelayUs,
+                                                     uint16_t timeoutMs, uint32_t addr,
+                                                     uint32_t totalLen)
+{
+    return buildIsdStreamReq(SubIsdReadStream, opcode, addrBytes, flags, addrDelayUs, timeoutMs,
+                             addr, totalLen);
+}
+
+QByteArray ProgrammerProtocol::buildIsdWriteStreamReq(uint8_t opcode, uint8_t addrBytes,
+                                                      uint8_t flags, uint16_t byteDelayUs,
+                                                      uint16_t timeoutMs, uint32_t addr,
+                                                      uint32_t totalLen)
+{
+    return buildIsdStreamReq(SubIsdWriteStream, opcode, addrBytes, flags, byteDelayUs, timeoutMs,
+                             addr, totalLen);
+}
+
+QByteArray ProgrammerProtocol::buildIsdCrc32Req(uint8_t opcode, uint8_t addrBytes, uint8_t flags,
+                                                uint16_t addrDelayUs, uint16_t timeoutMs,
+                                                uint32_t addr, uint32_t totalLen)
+{
+    return buildIsdStreamReq(SubIsdCrc32, opcode, addrBytes, flags, addrDelayUs, timeoutMs, addr,
+                             totalLen);
+}
+
+QByteArray ProgrammerProtocol::buildIsdWaitStatusReq(uint8_t pollCmd, uint8_t mask, uint8_t expect,
+                                                     uint32_t timeoutMs)
+{
+    QByteArray req;
+    req.reserve(9);
+    req.append(static_cast<char>(kVendorCmdProg));
+    req.append(static_cast<char>(SubIsdWaitStatus));
+    req.append(static_cast<char>(pollCmd));
+    req.append(static_cast<char>(mask));
+    req.append(static_cast<char>(expect));
+    appendU32Le(req, timeoutMs);
     return req;
 }
 
@@ -1674,6 +1747,620 @@ bool ProgrammerProtocol::mwCrc32(UsbBulkTransport &transport, uint8_t addrBits, 
         return false;
     }
     crcOut = readU32Le(resp, 3);
+    return true;
+}
+
+bool ProgrammerProtocol::isdXfer(UsbBulkTransport &transport, uint8_t flags,
+                                 const QByteArray &txData, QByteArray &rxDataOut,
+                                 uint8_t *rdyPinOut, QString *errorOut, int timeoutMs)
+{
+    rxDataOut.clear();
+    if (txData.isEmpty() || txData.size() > 496)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Invalid ISD2360 transfer length (%1)").arg(txData.size());
+        }
+        return false;
+    }
+
+    QByteArray resp;
+    if (!transport.transferPacket(buildIsdXferReq(flags, txData), resp, timeoutMs, errorOut))
+    {
+        return false;
+    }
+    if (resp.size() >= 4 && static_cast<uint8_t>(resp[0]) == kVendorCmdProg &&
+        static_cast<uint8_t>(resp[1]) == SubIsdXfer && rdyPinOut)
+    {
+        *rdyPinOut = static_cast<uint8_t>(resp[3]);
+    }
+    if (!checkProgReplyHeader(resp, SubIsdXfer, 6, errorOut))
+    {
+        return false;
+    }
+    const uint16_t actualLen = readU16Le(resp, 4);
+    if (resp.size() < 6 + actualLen)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Truncated ISD2360 XFER response");
+        }
+        return false;
+    }
+    rxDataOut = resp.mid(6, actualLen);
+    return true;
+}
+
+bool ProgrammerProtocol::isdWaitStatus(UsbBulkTransport &transport, uint8_t mask, uint8_t expect,
+                                       uint32_t timeoutMs, uint8_t *isdStatusOut,
+                                       uint8_t pollCmd, QString *errorOut)
+{
+    QByteArray resp;
+    const int usbTimeout = qMax<int>(3000, static_cast<int>(timeoutMs) + 2000);
+    if (!transport.transferPacket(buildIsdWaitStatusReq(pollCmd, mask, expect, timeoutMs), resp,
+                                  usbTimeout, errorOut))
+    {
+        return false;
+    }
+    if (resp.size() >= 4 && static_cast<uint8_t>(resp[0]) == kVendorCmdProg &&
+        static_cast<uint8_t>(resp[1]) == SubIsdWaitStatus && isdStatusOut)
+    {
+        *isdStatusOut = static_cast<uint8_t>(resp[3]);
+    }
+    return checkProgReplyHeader(resp, SubIsdWaitStatus, 4, errorOut);
+}
+
+bool ProgrammerProtocol::isdReadStatus(UsbBulkTransport &transport, uint8_t &statusByteOut,
+                                       uint8_t *rdyPinOut, QString *errorOut)
+{
+    QByteArray rx;
+    const QByteArray tx = QByteArray::fromRawData("\x40\x00", 2);
+    if (!isdXfer(transport, IsdFlagNone, tx, rx, rdyPinOut, errorOut))
+    {
+        return false;
+    }
+    if (rx.size() < 1)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Empty ISD2360 READ_STATUS response");
+        }
+        return false;
+    }
+    statusByteOut = static_cast<uint8_t>(rx[0]);
+    return true;
+}
+
+bool ProgrammerProtocol::isdReadInt(UsbBulkTransport &transport, uint8_t &statusOut,
+                                    uint8_t &intOut, QString *errorOut)
+{
+    QByteArray rx;
+    const QByteArray tx = QByteArray::fromRawData("\x46\x00", 2);
+    if (!isdXfer(transport, IsdFlagNone, tx, rx, nullptr, errorOut))
+    {
+        return false;
+    }
+    if (rx.size() < 2)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Short ISD2360 READ_INT response");
+        }
+        return false;
+    }
+    statusOut = static_cast<uint8_t>(rx[0]);
+    intOut = static_cast<uint8_t>(rx[1]);
+    return true;
+}
+
+bool ProgrammerProtocol::isdSimpleCmd(UsbBulkTransport &transport, uint8_t cmd, bool waitRdy,
+                                      QString *errorOut)
+{
+    QByteArray rx;
+    const QByteArray tx(1, static_cast<char>(cmd));
+    return isdXfer(transport, waitRdy ? IsdFlagWaitRdy : IsdFlagNone, tx, rx, nullptr, errorOut);
+}
+
+bool ProgrammerProtocol::isdPowerUpAndInit(UsbBulkTransport &transport, bool useHardwareRdy,
+                                           QString *errorOut)
+{
+    if (!isdSimpleCmd(transport, 0x10U, false, errorOut))
+    {
+        return false;
+    }
+    QThread::msleep(20);
+    uint8_t st = 0;
+    // Wait until PD (bit 7) and CMD_BSY (bit 0) clear
+    if (!isdWaitStatus(transport, 0x81U, 0x00U, 1000U, &st, 0x40U, errorOut))
+    {
+        if (useHardwareRdy)
+        {
+            return false;
+        }
+    }
+    uint8_t intr = 0;
+    (void)isdReadInt(transport, st, intr, nullptr);
+    return true;
+}
+
+bool ProgrammerProtocol::isdReadId(UsbBulkTransport &transport, IsdChipId &idOut, bool waitRdy,
+                                   QString *errorOut)
+{
+    idOut = IsdChipId{};
+    QByteArray tx(5, '\0');
+    tx[0] = static_cast<char>(0x48U);
+    QByteArray rx;
+    if (!isdXfer(transport, waitRdy ? IsdFlagWaitRdy : IsdFlagNone, tx, rx, nullptr, errorOut))
+    {
+        return false;
+    }
+    if (rx.size() < 5)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Short ISD2360 READ_ID response (%1 bytes)").arg(rx.size());
+        }
+        return false;
+    }
+    idOut.statusByte = static_cast<uint8_t>(rx[0]);
+    idOut.partId = static_cast<uint8_t>(rx[1]);
+    idOut.manId = static_cast<uint8_t>(rx[2]);
+    idOut.memType = static_cast<uint8_t>(rx[3]);
+    idOut.devId = static_cast<uint8_t>(rx[4]);
+
+    const bool allZero =
+        (idOut.partId == 0x00U && idOut.manId == 0x00U && idOut.memType == 0x00U &&
+         idOut.devId == 0x00U);
+    const bool allFf =
+        (idOut.partId == 0xFFU && idOut.manId == 0xFFU && idOut.memType == 0xFFU &&
+         idOut.devId == 0xFFU);
+    if (allZero || allFf)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral(
+                            "No ISD2360 chip detected (READ_ID returned %1)")
+                            .arg(allZero ? QStringLiteral("0x00") : QStringLiteral("0xFF"));
+        }
+        return false;
+    }
+
+    // ISD2360 family: 256 KB (64 x 4KB sectors) default; larger/smaller variants mapped by DevID
+    idOut.flashSizeBytes = 256U * 1024U;
+    if (idOut.devId == 0x11U)
+    {
+        idOut.flashSizeBytes = 128U * 1024U;
+        idOut.modelName = QStringLiteral("ISD2360-1M (128 KB)");
+    }
+    else if (idOut.devId == 0x13U)
+    {
+        idOut.flashSizeBytes = 512U * 1024U;
+        idOut.modelName = QStringLiteral("ISD2360-4M (512 KB)");
+    }
+    else if (idOut.devId == 0x14U)
+    {
+        idOut.flashSizeBytes = 1024U * 1024U;
+        idOut.modelName = QStringLiteral("ISD2360-8M (1 MB)");
+    }
+    else if (idOut.partId == 0x03U && idOut.manId == 0xEFU)
+    {
+        idOut.modelName = QStringLiteral("ISD2360 (256 KB)");
+    }
+    else
+    {
+        idOut.modelName = QStringLiteral("ISD236x (%1 %2 %3 %4)")
+                              .arg(idOut.partId, 2, 16, QLatin1Char('0'))
+                              .arg(idOut.manId, 2, 16, QLatin1Char('0'))
+                              .arg(idOut.memType, 2, 16, QLatin1Char('0'))
+                              .arg(idOut.devId, 2, 16, QLatin1Char('0'))
+                              .toUpper();
+    }
+    return true;
+}
+
+bool ProgrammerProtocol::isdChipErase(UsbBulkTransport &transport, uint32_t timeoutMs,
+                                      QString *errorOut)
+{
+    QByteArray rx;
+    const QByteArray tx = QByteArray::fromRawData("\x26\x01", 2);
+    if (!isdXfer(transport, IsdFlagNone, tx, rx, nullptr, errorOut))
+    {
+        return false;
+    }
+    if (!isdWaitStatus(transport, 0x01U, 0x00U, timeoutMs, nullptr, 0x40U, errorOut))
+    {
+        return false;
+    }
+    uint8_t st = 0;
+    uint8_t intr = 0;
+    (void)isdReadInt(transport, st, intr, nullptr);
+    return true;
+}
+
+bool ProgrammerProtocol::isdEraseRange(UsbBulkTransport &transport, uint32_t startAddr,
+                                       uint32_t endAddr, uint32_t timeoutMs, QString *errorOut)
+{
+    QByteArray tx(7, '\0');
+    tx[0] = static_cast<char>(0x24U);
+    tx[1] = static_cast<char>((startAddr >> 16) & 0xFFU);
+    tx[2] = static_cast<char>((startAddr >> 8) & 0xFFU);
+    tx[3] = static_cast<char>(startAddr & 0xFFU);
+    tx[4] = static_cast<char>((endAddr >> 16) & 0xFFU);
+    tx[5] = static_cast<char>((endAddr >> 8) & 0xFFU);
+    tx[6] = static_cast<char>(endAddr & 0xFFU);
+
+    QByteArray rx;
+    if (!isdXfer(transport, IsdFlagWaitRdy, tx, rx, nullptr, errorOut))
+    {
+        return false;
+    }
+    if (!isdWaitStatus(transport, 0x01U, 0x00U, timeoutMs, nullptr, 0x40U, errorOut))
+    {
+        return false;
+    }
+    uint8_t st = 0;
+    uint8_t intr = 0;
+    (void)isdReadInt(transport, st, intr, nullptr);
+    return true;
+}
+
+bool ProgrammerProtocol::isdReadCfgReg(UsbBulkTransport &transport, uint8_t regAddr, uint8_t len,
+                                       QByteArray &valsOut, bool waitRdy, QString *errorOut)
+{
+    valsOut.clear();
+    if (len == 0U || len > 128U)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Invalid ISD2360 CFG read length (%1)").arg(len);
+        }
+        return false;
+    }
+    QByteArray tx(2 + len, '\0');
+    tx[0] = static_cast<char>(0xBAU);
+    tx[1] = static_cast<char>(regAddr);
+    QByteArray rx;
+    if (!isdXfer(transport, waitRdy ? IsdFlagWaitRdy : IsdFlagNone, tx, rx, nullptr, errorOut))
+    {
+        return false;
+    }
+    if (rx.size() < 2 + len)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Short ISD2360 RD_CFG_REG response");
+        }
+        return false;
+    }
+    valsOut = rx.mid(2, len);
+    return true;
+}
+
+bool ProgrammerProtocol::isdWriteCfgReg(UsbBulkTransport &transport, uint8_t regAddr,
+                                        const QByteArray &vals, bool waitRdy, QString *errorOut)
+{
+    if (vals.isEmpty() || vals.size() > 128)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Invalid ISD2360 CFG write length (%1)").arg(vals.size());
+        }
+        return false;
+    }
+    QByteArray tx;
+    tx.reserve(2 + vals.size());
+    tx.append(static_cast<char>(0xB8U));
+    tx.append(static_cast<char>(regAddr));
+    tx.append(vals);
+    QByteArray rx;
+    return isdXfer(transport, waitRdy ? IsdFlagWaitRdy : IsdFlagNone, tx, rx, nullptr, errorOut);
+}
+
+bool ProgrammerProtocol::isdPlayVp(UsbBulkTransport &transport, uint16_t vpIndex, bool waitRdy,
+                                   QString *errorOut)
+{
+    QByteArray tx(3, '\0');
+    tx[0] = static_cast<char>(0xA6U);
+    tx[1] = static_cast<char>((vpIndex >> 8) & 0xFFU);
+    tx[2] = static_cast<char>(vpIndex & 0xFFU);
+    QByteArray rx;
+    return isdXfer(transport, waitRdy ? IsdFlagWaitRdy : IsdFlagNone, tx, rx, nullptr, errorOut);
+}
+
+bool ProgrammerProtocol::isdExeVm(UsbBulkTransport &transport, uint16_t vmIndex, bool waitRdy,
+                                  QString *errorOut)
+{
+    QByteArray tx(3, '\0');
+    tx[0] = static_cast<char>(0xB0U);
+    tx[1] = static_cast<char>((vmIndex >> 8) & 0xFFU);
+    tx[2] = static_cast<char>(vmIndex & 0xFFU);
+    QByteArray rx;
+    return isdXfer(transport, waitRdy ? IsdFlagWaitRdy : IsdFlagNone, tx, rx, nullptr, errorOut);
+}
+
+bool ProgrammerProtocol::isdReadStream(UsbBulkTransport &transport, uint8_t flags,
+                                       uint16_t addrDelayUs, uint16_t timeoutMs, uint32_t addr,
+                                       uint32_t totalLen, QByteArray &dataOut,
+                                       uint32_t *deviceCrcOut, const ProgressCb &progress,
+                                       const std::atomic_bool *abortFlag, QString *errorOut)
+{
+    if (totalLen == 0U)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("totalLen must be > 0");
+        }
+        return false;
+    }
+
+    const QByteArray req =
+        buildIsdReadStreamReq(0xA2U, 3U, flags, addrDelayUs, timeoutMs, addr, totalLen);
+    if (!transport.bulkWrite(req, 2000, nullptr, errorOut))
+    {
+        return false;
+    }
+
+    const uint16_t mps = qMax<uint16_t>(64U, transport.maxPacketSize());
+    QByteArray readyPkt;
+    if (!transport.bulkRead(readyPkt, qMax<int>(mps, 512), 4000, errorOut))
+    {
+        return false;
+    }
+
+    if (readyPkt.size() == 13 && static_cast<uint8_t>(readyPkt[0]) == kVendorCmdProg &&
+        static_cast<uint8_t>(readyPkt[1]) == SubIsdReadStream &&
+        static_cast<uint8_t>(readyPkt[2]) != Ok)
+    {
+        checkProgReplyHeader(readyPkt, SubIsdReadStream, 13, errorOut);
+        return false;
+    }
+    if (!checkProgReplyHeader(readyPkt, SubIsdReadStream, 5, errorOut))
+    {
+        return false;
+    }
+
+    const uint16_t chunkSize = qMax<uint16_t>(mps, readU16Le(readyPkt, 3));
+    if (readyPkt.size() == mps)
+    {
+        QByteArray zlp;
+        (void)transport.bulkRead(zlp, mps, 100, nullptr);
+    }
+
+    dataOut.clear();
+    dataOut.reserve(static_cast<qsizetype>(totalLen));
+    const uint32_t readBlockCap = qMax<uint32_t>(chunkSize, 2048U);
+
+    while (static_cast<uint32_t>(dataOut.size()) < totalLen)
+    {
+        if (isAborted(abortFlag))
+        {
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("ISD2360 read cancelled by user");
+            }
+            return false;
+        }
+        const uint32_t remaining = totalLen - static_cast<uint32_t>(dataOut.size());
+        const uint32_t want = qMin(remaining, readBlockCap);
+        const int askLen = static_cast<int>(((want + mps - 1U) / mps) * mps);
+        QByteArray chunk;
+        if (!transport.bulkRead(chunk, askLen, 6000, errorOut))
+        {
+            return false;
+        }
+        if (chunk.isEmpty())
+        {
+            continue;
+        }
+        const int take = qMin(chunk.size(), static_cast<int>(remaining));
+        dataOut.append(chunk.constData(), take);
+        if (progress)
+        {
+            progress(static_cast<uint32_t>(dataOut.size()), totalLen);
+        }
+    }
+
+    QByteArray endPkt;
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        if (!transport.bulkRead(endPkt, qMax<int>(mps, 512), 4000, errorOut))
+        {
+            return false;
+        }
+        if (!endPkt.isEmpty())
+        {
+            break;
+        }
+    }
+    if (!checkProgReplyHeader(endPkt, SubIsdReadStream, 13, errorOut))
+    {
+        if (endPkt.size() >= 13 && static_cast<uint8_t>(endPkt[2]) == ErrChip && errorOut)
+        {
+            *errorOut += QStringLiteral(" (STATUS=0x%1, INT=0x%2)")
+                             .arg(static_cast<uint8_t>(endPkt[11]), 2, 16, QLatin1Char('0'))
+                             .arg(static_cast<uint8_t>(endPkt[12]), 2, 16, QLatin1Char('0'));
+        }
+        return false;
+    }
+
+    const uint32_t bytesDone = readU32Le(endPkt, 3);
+    const uint32_t devCrc = readU32Le(endPkt, 7);
+    if (deviceCrcOut)
+    {
+        *deviceCrcOut = devCrc;
+    }
+    if (bytesDone != totalLen)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("ISD2360 read byte count mismatch (%1 vs %2)")
+                            .arg(bytesDone)
+                            .arg(totalLen);
+        }
+        return false;
+    }
+    const uint32_t hostCrc =
+        calcIeeeCrc32(reinterpret_cast<const uint8_t *>(dataOut.constData()),
+                      static_cast<size_t>(dataOut.size()));
+    if (hostCrc != devCrc)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("ISD2360 USB read CRC32 mismatch (host 0x%1 vs dev 0x%2)")
+                            .arg(hostCrc, 8, 16, QLatin1Char('0'))
+                            .arg(devCrc, 8, 16, QLatin1Char('0'));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ProgrammerProtocol::isdWriteStream(UsbBulkTransport &transport, uint8_t flags,
+                                        uint16_t byteDelayUs, uint16_t timeoutMs, uint32_t addr,
+                                        const QByteArray &data, uint32_t *deviceCrcOut,
+                                        const ProgressCb &progress,
+                                        const std::atomic_bool *abortFlag, QString *errorOut)
+{
+    if (data.isEmpty())
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("ISD2360 write payload is empty");
+        }
+        return false;
+    }
+
+    const uint32_t totalLen = static_cast<uint32_t>(data.size());
+    const QByteArray req =
+        buildIsdWriteStreamReq(0xA0U, 3U, flags, byteDelayUs, timeoutMs, addr, totalLen);
+    if (!transport.bulkWrite(req, 2000, nullptr, errorOut))
+    {
+        return false;
+    }
+
+    const uint16_t mps = qMax<uint16_t>(64U, transport.maxPacketSize());
+    QByteArray readyPkt;
+    if (!transport.bulkRead(readyPkt, qMax<int>(mps, 512), 4000, errorOut))
+    {
+        return false;
+    }
+
+    if (readyPkt.size() == 13 && static_cast<uint8_t>(readyPkt[0]) == kVendorCmdProg &&
+        static_cast<uint8_t>(readyPkt[1]) == SubIsdWriteStream &&
+        static_cast<uint8_t>(readyPkt[2]) != Ok)
+    {
+        checkProgReplyHeader(readyPkt, SubIsdWriteStream, 13, errorOut);
+        return false;
+    }
+    if (!checkProgReplyHeader(readyPkt, SubIsdWriteStream, 5, errorOut))
+    {
+        return false;
+    }
+
+    const uint16_t chunkSize = qMax<uint16_t>(64U, readU16Le(readyPkt, 3));
+    uint32_t sent = 0U;
+    while (sent < totalLen)
+    {
+        if (isAborted(abortFlag))
+        {
+            if (errorOut)
+            {
+                *errorOut = QStringLiteral("ISD2360 write aborted");
+            }
+            return false;
+        }
+        const uint32_t n = qMin<uint32_t>(totalLen - sent, chunkSize);
+        const QByteArray slice =
+            QByteArray::fromRawData(data.constData() + sent, static_cast<qsizetype>(n));
+        if (!transport.bulkWrite(slice, 10000, nullptr, errorOut))
+        {
+            return false;
+        }
+        sent += n;
+        if (progress)
+        {
+            progress(sent, totalLen);
+        }
+    }
+
+    QByteArray endPkt;
+    if (!transport.bulkRead(endPkt, qMax<int>(mps, 512), 10000, errorOut))
+    {
+        return false;
+    }
+    if (!checkProgReplyHeader(endPkt, SubIsdWriteStream, 13, errorOut))
+    {
+        if (endPkt.size() >= 13 && errorOut)
+        {
+            *errorOut += QStringLiteral(" (STATUS=0x%1, INT=0x%2, bytes=%3)")
+                             .arg(static_cast<uint8_t>(endPkt[11]), 2, 16, QLatin1Char('0'))
+                             .arg(static_cast<uint8_t>(endPkt[12]), 2, 16, QLatin1Char('0'))
+                             .arg(readU32Le(endPkt, 3));
+        }
+        return false;
+    }
+
+    const uint32_t bytesDone = readU32Le(endPkt, 3);
+    const uint32_t devCrc = readU32Le(endPkt, 7);
+    if (deviceCrcOut)
+    {
+        *deviceCrcOut = devCrc;
+    }
+    if (bytesDone != totalLen)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("ISD2360 write byte count mismatch (%1 vs %2)")
+                            .arg(bytesDone)
+                            .arg(totalLen);
+        }
+        return false;
+    }
+    const uint32_t hostCrc =
+        calcIeeeCrc32(reinterpret_cast<const uint8_t *>(data.constData()),
+                      static_cast<size_t>(data.size()));
+    if (hostCrc != devCrc)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("ISD2360 USB write CRC32 mismatch (host 0x%1 vs dev 0x%2)")
+                            .arg(hostCrc, 8, 16, QLatin1Char('0'))
+                            .arg(devCrc, 8, 16, QLatin1Char('0'));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ProgrammerProtocol::isdVerifyCrc32(UsbBulkTransport &transport, uint8_t flags,
+                                        uint16_t addrDelayUs, uint16_t timeoutMs, uint32_t addr,
+                                        uint32_t totalLen, uint32_t &crcOut,
+                                        uint8_t *isdStatusOut, QString *errorOut)
+{
+    if (totalLen == 0U)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("totalLen must be > 0");
+        }
+        return false;
+    }
+    QByteArray resp;
+    const QByteArray req =
+        buildIsdCrc32Req(0xA2U, 3U, flags, addrDelayUs, timeoutMs, addr, totalLen);
+    if (!transport.transferPacket(req, resp, 30000, errorOut))
+    {
+        return false;
+    }
+    if (!checkProgReplyHeader(resp, SubIsdCrc32, 8, errorOut))
+    {
+        return false;
+    }
+    crcOut = readU32Le(resp, 3);
+    if (isdStatusOut)
+    {
+        *isdStatusOut = static_cast<uint8_t>(resp[7]);
+    }
     return true;
 }
 

@@ -4,9 +4,11 @@
 
 class QComboBox;
 class QGroupBox;
+class QHideEvent;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QTimer;
 
 namespace CherryLink
 {
@@ -23,10 +25,15 @@ public:
 
 protected:
     void changeEvent(QEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void retranslateUi();
     void syncFromConfig();
+
+    int m_titleTapCount = 0;
+    QTimer *m_titleTapTimer = nullptr;
 
     QLabel *m_titleLabel = nullptr;
     QLabel *m_subtitleLabel = nullptr;

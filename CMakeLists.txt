@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(CherryLinkDesktop
-    VERSION 1.0.2
+    VERSION 1.0.3
     DESCRIPTION "Cross-platform CMSIS-DAP v2, Flash/EEPROM Programmer & Serial Tool"
     LANGUAGES CXX
 )
@@ -181,6 +181,12 @@ set(CHERRYLINK_SOURCES
     src/modules/settings/Win7DriverInstaller.cpp
     src/modules/settings/SettingsPage.h
     src/modules/settings/SettingsPage.cpp
+    src/modules/isd2360/Isd2360Codec.h
+    src/modules/isd2360/Isd2360Codec.cpp
+    src/modules/isd2360/Isd2360Image.h
+    src/modules/isd2360/Isd2360Image.cpp
+    src/modules/isd2360/Isd2360Page.h
+    src/modules/isd2360/Isd2360Page.cpp
     resources/resources.qrc
 )
 
@@ -225,7 +231,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(${PROJECT_NAME} PRIVATE shell32 setupapi cfgmgr32 advapi32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE shell32 setupapi cfgmgr32 advapi32 winmm)
 endif()
 
 if(CHERRYLINK_HAS_QWINDOWKIT)
@@ -452,5 +458,39 @@ if(CHERRYLINK_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pro
             target_compile_options(CherryLinkDeviceManagerTests PRIVATE -Wall -Wextra -Wpedantic)
         endif()
         add_test(NAME CherryLinkDeviceManagerTests COMMAND CherryLinkDeviceManagerTests)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_isd2360.cpp")
+        add_executable(CherryLinkIsd2360Tests
+            tests/test_isd2360.cpp
+            src/modules/isd2360/Isd2360Codec.h
+            src/modules/isd2360/Isd2360Codec.cpp
+            src/modules/isd2360/Isd2360Image.h
+            src/modules/isd2360/Isd2360Image.cpp
+            src/protocol/ProgrammerProtocol.h
+            src/protocol/ProgrammerProtocol.cpp
+            src/transport/UsbDeviceInfo.h
+            src/transport/UsbBulkTransport.h
+            src/transport/UsbBulkTransport.cpp
+        )
+        target_include_directories(CherryLinkIsd2360Tests PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        )
+        target_link_libraries(CherryLinkIsd2360Tests PRIVATE Qt${QT_VERSION_MAJOR}::Core)
+        if(TARGET PkgConfig::LIBUSB)
+            target_link_libraries(CherryLinkIsd2360Tests PRIVATE PkgConfig::LIBUSB)
+        else()
+            target_include_directories(CherryLinkIsd2360Tests PRIVATE "${LIBUSB_INCLUDE_DIR}")
+            target_link_libraries(CherryLinkIsd2360Tests PRIVATE "${LIBUSB_LIBRARY}")
+        endif()
+        if(WIN32)
+            target_link_libraries(CherryLinkIsd2360Tests PRIVATE setupapi cfgmgr32 advapi32)
+        endif()
+        if(MSVC)
+            target_compile_options(CherryLinkIsd2360Tests PRIVATE /W4 /utf-8 /Zc:__cplusplus)
+        else()
+            target_compile_options(CherryLinkIsd2360Tests PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+        add_test(NAME CherryLinkIsd2360Tests COMMAND CherryLinkIsd2360Tests)
     endif()
 endif()

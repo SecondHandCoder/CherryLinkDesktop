@@ -81,6 +81,10 @@ PinRole roleForPin(int pinNumber, PinoutMode mode, const QString &hiZText)
     case 6:
         return {QStringLiteral("GND"), QStringLiteral("gnd")};
     case 11:
+        if (mode == PinoutMode::Isd2360)
+        {
+            return {QStringLiteral("RDY/BSYB"), QStringLiteral("warn")};
+        }
         return {QStringLiteral("UART RX"), QStringLiteral("uart")};
     case 12:
         return {QStringLiteral("UART TX"), QStringLiteral("uart")};
@@ -93,6 +97,7 @@ PinRole roleForPin(int pinNumber, PinoutMode mode, const QString &hiZText)
         case PinoutMode::Spi:
         case PinoutMode::I2c:
         case PinoutMode::Microwire:
+        case PinoutMode::Isd2360:
             return {QStringLiteral("RESET (Ctrl)"), QStringLiteral("active")};
         case PinoutMode::Idle:
         default:
@@ -106,6 +111,7 @@ PinRole roleForPin(int pinNumber, PinoutMode mode, const QString &hiZText)
         case PinoutMode::Jtag:
             return {QStringLiteral("TCK"), QStringLiteral("active")};
         case PinoutMode::Spi:
+        case PinoutMode::Isd2360:
             return {QStringLiteral("SCK (SPI2)"), QStringLiteral("active")};
         case PinoutMode::I2c:
             return {QStringLiteral("SCL (Pull-up)"), QStringLiteral("warn")};
@@ -123,6 +129,7 @@ PinRole roleForPin(int pinNumber, PinoutMode mode, const QString &hiZText)
         case PinoutMode::Jtag:
             return {QStringLiteral("TMS"), QStringLiteral("active")};
         case PinoutMode::Spi:
+        case PinoutMode::Isd2360:
             return {QStringLiteral("CS# (Low)"), QStringLiteral("active")};
         case PinoutMode::I2c:
             return {QStringLiteral("SDA (Pull-up)"), QStringLiteral("warn")};
@@ -138,6 +145,7 @@ PinRole roleForPin(int pinNumber, PinoutMode mode, const QString &hiZText)
         case PinoutMode::Jtag:
             return {QStringLiteral("TDI"), QStringLiteral("active")};
         case PinoutMode::Spi:
+        case PinoutMode::Isd2360:
             return {QStringLiteral("MOSI / DI"), QStringLiteral("active")};
         case PinoutMode::Microwire:
             return {QStringLiteral("DI"), QStringLiteral("active")};
@@ -153,6 +161,7 @@ PinRole roleForPin(int pinNumber, PinoutMode mode, const QString &hiZText)
         case PinoutMode::Jtag:
             return {QStringLiteral("TDO"), QStringLiteral("active")};
         case PinoutMode::Spi:
+        case PinoutMode::Isd2360:
             return {QStringLiteral("MISO / DO"), QStringLiteral("active")};
         case PinoutMode::Microwire:
             return {QStringLiteral("DO / RDY"), QStringLiteral("active")};
@@ -231,6 +240,14 @@ void PinoutDiagramWidget::retranslateUi()
     {
         m_hintLabel->setText(
             tr("I2C mode requires external pull-up resistors (2.2k-10k) and VREF."));
+        m_hintLabel->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 12px; font-weight: 600;")
+                .arg(ThemeManager::instance().palette().warning.name()));
+    }
+    else if (m_mode == PinoutMode::Isd2360)
+    {
+        m_hintLabel->setText(
+            tr("ISD2360 uses SPI Mode 3 (SCK/MOSI/MISO/CS#) + CN1.11 (UART RX) as RDY/BSYB; CDC UART pauses during programming."));
         m_hintLabel->setStyleSheet(
             QStringLiteral("color: %1; font-size: 12px; font-weight: 600;")
                 .arg(ThemeManager::instance().palette().warning.name()));

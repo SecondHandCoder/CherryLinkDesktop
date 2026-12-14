@@ -491,4 +491,168 @@ Close CherryLink Desktop now, incrementally replace the application executable (
     <message><source>Windows WinUSB/CDC driver installation is only applicable on Windows.</source><translation>Windows WinUSB/CDC 驱动安装仅适用于 Windows 系统。</translation></message>
     <message><source>Windows 10/11 natively supports MS OS 2.0 WinUSB and USB-CDC without drivers. Do not install Windows 7 INF drivers on Windows 10/11.</source><translation>Windows 10/11 已原生支持 MS OS 2.0 WinUSB 与 USB-CDC 免驱，禁止在 Win10/11 上安装 Win7 INF 驱动。</translation></message>
 </context>
+<context>
+    <name>CherryLink::MainWindow</name>
+    <message><source>ISD2360</source><translation>ISD2360 语音</translation></message>
+</context>
+<context>
+    <name>CherryLink::SettingsPage</name>
+    <message><source>ISD2360 Tool</source><translation>ISD2360 语音工具</translation></message>
+    <message><source>Hidden ISD2360 Voice Studio unlocked.</source><translation>已解锁隐藏的 ISD2360 语音制作与烧写工具。</translation></message>
+    <message><source>ISD2360 Voice Studio hidden.</source><translation>已隐藏 ISD2360 语音工具页面。</translation></message>
+</context>
+<context>
+    <name>CherryLink::PinoutDiagramWidget</name>
+    <message><source>ISD2360 uses SPI Mode 3 (SCK/MOSI/MISO/CS#) + CN1.11 (UART RX) as RDY/BSYB; CDC UART pauses during programming.</source><translation>ISD2360 使用 SPI Mode 3（SCK/MOSI/MISO/CS#）并将 CN1.11 (UART RX) 用作 RDY/BSYB，烧写期间虚拟串口会暂停。</translation></message>
+</context>
+<context>
+    <name>CherryLink::Isd2360Page</name>
+    <message><source>ISD2360 Voice Studio</source><translation>ISD2360 语音制作与烧写</translation></message>
+    <message><source>Offline WAV compression, Voice Macro authoring, and SPI Mode 3 programming</source><translation>离线 WAV 音频压缩、语音宏（VM）编排、镜像生成与 SPI Mode 3 在线烧写</translation></message>
+    <message><source>New</source><translation>新建</translation></message>
+    <message><source>Open Project</source><translation>打开工程</translation></message>
+    <message><source>Save Project</source><translation>保存工程</translation></message>
+    <message><source>Hide ISD2360</source><translation>隐藏页面</translation></message>
+    <message><source>SPI Clock:</source><translation>SPI 时钟:</translation></message>
+    <message><source>2.25 MHz (Default)</source><translation>2.25 MHz（默认）</translation></message>
+    <message><source>Flow Control:</source><translation>流控方式:</translation></message>
+    <message><source>Hardware RDY/BSYB (CN1.11)</source><translation>硬件 RDY/BSYB (CN1.11)</translation></message>
+    <message><source>Software Fixed Delay</source><translation>软件固定延时</translation></message>
+    <message><source>Write Delay:</source><translation>写延时:</translation></message>
+    <message><source>Capacity:</source><translation>芯片容量:</translation></message>
+    <message><source>128 KB (32 sectors)</source><translation>128 KB（32 扇区）</translation></message>
+    <message><source>256 KB (64 sectors)</source><translation>256 KB（64 扇区）</translation></message>
+    <message><source>512 KB (128 sectors)</source><translation>512 KB（128 扇区）</translation></message>
+    <message><source>1024 KB (256 sectors)</source><translation>1024 KB（256 扇区）</translation></message>
+    <message><source>Chip: Not identified</source><translation>芯片: 未识别</translation></message>
+    <message><source>Voice Prompts (VP)</source><translation>语音提示 (VP)</translation></message>
+    <message><source>Voice Macros (VM)</source><translation>语音宏 (VM)</translation></message>
+    <message><source>Image &amp; Program</source><translation>镜像与烧写</translation></message>
+    <message><source>Add WAV...</source><translation>添加 WAV...</translation></message>
+    <message><source>Remove</source><translation>删除</translation></message>
+    <message><source>Up</source><translation>上移</translation></message>
+    <message><source>Down</source><translation>下移</translation></message>
+    <message><source>Preview Original</source><translation>试听原音</translation></message>
+    <message><source>Preview Encoded</source><translation>试听压缩</translation></message>
+    <message><source>Stop Audio</source><translation>停止试听</translation></message>
+    <message><source>Idx</source><translation>序号</translation></message>
+    <message><source>Name</source><translation>名称</translation></message>
+    <message><source>Src Hz</source><translation>源采样率</translation></message>
+    <message><source>Target Rate</source><translation>目标采样率</translation></message>
+    <message><source>Compression</source><translation>压缩格式</translation></message>
+    <message><source>Size</source><translation>大小</translation></message>
+    <message><source>Duration</source><translation>时长</translation></message>
+    <message><source>+ Add VM</source><translation>+ 新建 VM</translation></message>
+    <message><source>- Remove</source><translation>- 删除</translation></message>
+    <message><source>+ Add Step</source><translation>+ 添加指令</translation></message>
+    <message><source>- Remove Step</source><translation>- 删除指令</translation></message>
+    <message><source>#</source><translation>#</translation></message>
+    <message><source>Instruction</source><translation>指令</translation></message>
+    <message><source>Param 1</source><translation>参数 1</translation></message>
+    <message><source>Param 2</source><translation>参数 2</translation></message>
+    <message><source>Compiled Hex:</source><translation>编译字节码:</translation></message>
+    <message><source>MP_CFG:</source><translation>MP_CFG:</translation></message>
+    <message><source>PMP:</source><translation>PMP:</translation></message>
+    <message><source>Build Image</source><translation>构建镜像</translation></message>
+    <message><source>Import .mem/.bin</source><translation>导入 .mem/.bin</translation></message>
+    <message><source>Export .mem</source><translation>导出 .mem</translation></message>
+    <message><source>Export .bin</source><translation>导出 .bin</translation></message>
+    <message><source>Export .h</source><translation>导出 .h</translation></message>
+    <message><source>Chip Erase Before Write</source><translation>烧写前全片擦除</translation></message>
+    <message><source>Verify On-Chip CRC32</source><translation>写后在片 CRC32 校验</translation></message>
+    <message><source>Identify</source><translation>识别芯片</translation></message>
+    <message><source>Chip Erase</source><translation>全片擦除</translation></message>
+    <message><source>Build &amp; Program</source><translation>编译并烧写</translation></message>
+    <message><source>Verify CRC32</source><translation>校验 CRC32</translation></message>
+    <message><source>Readback</source><translation>回读镜像</translation></message>
+    <message><source>Abort</source><translation>中止</translation></message>
+    <message><source>PWR_UP</source><translation>上电 (PWR_UP)</translation></message>
+    <message><source>PWR_DN</source><translation>掉电 (PWR_DN)</translation></message>
+    <message><source>RESET</source><translation>复位 (RESET)</translation></message>
+    <message><source>STOP</source><translation>停止 (STOP)</translation></message>
+    <message><source>READ_STATUS</source><translation>读状态 (STATUS)</translation></message>
+    <message><source>PLAY_VP (Idx)</source><translation>播放语音 (PLAY_VP)</translation></message>
+    <message><source>EXE_VM (Idx)</source><translation>执行语音宏 (EXE_VM)</translation></message>
+    <message><source>RD_CFG</source><translation>读寄存器 (RD_CFG)</translation></message>
+    <message><source>WR_CFG</source><translation>写寄存器 (WR_CFG)</translation></message>
+    <message><source>Loaded project: %1</source><translation>已加载工程: %1</translation></message>
+    <message><source>Created new ISD2360 project</source><translation>已新建 ISD2360 工程</translation></message>
+    <message><source>Open ISD2360 Project</source><translation>打开 ISD2360 工程</translation></message>
+    <message><source>ISD2360 Project (*.isdproj.json *.json);;All Files (*)</source><translation>ISD2360 工程 (*.isdproj.json *.json);;所有文件 (*)</translation></message>
+    <message><source>Open Failed</source><translation>打开失败</translation></message>
+    <message><source>Opened project: %1</source><translation>已打开工程: %1</translation></message>
+    <message><source>Save ISD2360 Project</source><translation>保存 ISD2360 工程</translation></message>
+    <message><source>ISD2360 Project (*.isdproj.json *.json)</source><translation>ISD2360 工程 (*.isdproj.json *.json)</translation></message>
+    <message><source>Save Failed</source><translation>保存失败</translation></message>
+    <message><source>Saved project: %1</source><translation>已保存工程: %1</translation></message>
+    <message><source>Skipped %1: %2</source><translation>已跳过 %1: %2</translation></message>
+    <message><source>Encode failed %1: %2</source><translation>编码 %1 失败: %2</translation></message>
+    <message><source>Added %1 Voice Prompt(s)</source><translation>已添加 %1 条语音提示</translation></message>
+    <message><source>Select WAV Files</source><translation>选择 WAV 音频文件</translation></message>
+    <message><source>WAV Audio (*.wav *.WAV);;All Files (*)</source><translation>WAV 音频 (*.wav *.WAV);;所有文件 (*)</translation></message>
+    <message><source>Original PCM unavailable; playing decoded preview instead.</source><translation>无原始 PCM 数据，改用解码预览播放。</translation></message>
+    <message><source>Decode preview failed: %1</source><translation>解码试听失败: %1</translation></message>
+    <message><source> [SYS]</source><translation> [系统]</translation></message>
+    <message><source>CFG (WR_CFG_REG)</source><translation>CFG 写寄存器 (WR_CFG_REG)</translation></message>
+    <message><source>PLAY_VP</source><translation>PLAY_VP 播放语音</translation></message>
+    <message><source>LOOP_VP</source><translation>LOOP_VP 循环播放</translation></message>
+    <message><source>WAIT_CNTR_INT</source><translation>WAIT_CNTR_INT 等待完成</translation></message>
+    <message><source>EXE_VM</source><translation>EXE_VM 执行语音宏</translation></message>
+    <message><source>PD (Power Down)</source><translation>PD 掉电休眠</translation></message>
+    <message><source>Finish (0xFF)</source><translation>Finish 结束 (0xFF)</translation></message>
+    <message><source>RawHex</source><translation>RawHex 原始字节</translation></message>
+    <message><source>(No VP)</source><translation>（无语音提示）</translation></message>
+    <message><source>e.g. B8 08 02 03</source><translation>如 B8 08 02 03</translation></message>
+    <message><source>Used: %1 B (%2 x 4KB blocks) / %3 KB</source><translation>已用: %1 B（%2 个 4KB 扇区）/ %3 KB</translation></message>
+    <message><source>Build Failed</source><translation>构建失败</translation></message>
+    <message><source>Build failed: %1</source><translation>构建镜像失败: %1</translation></message>
+    <message><source>Built ISD2360 image: %1 bytes (%2 sectors, %3 VPs, %4 VMs)</source><translation>已构建 ISD2360 镜像: %1 字节（%2 个扇区，%3 个 VP，%4 个 VM）</translation></message>
+    <message><source>Import Failed</source><translation>导入失败</translation></message>
+    <message><source>Cannot open %1</source><translation>无法打开 %1</translation></message>
+    <message><source>Imported image %1 (%2 bytes, %3 VPs)</source><translation>已导入镜像 %1（%2 字节，%3 个 VP）</translation></message>
+    <message><source>Import ISD2360 Image</source><translation>导入 ISD2360 镜像</translation></message>
+    <message><source>ISD2360 Images (*.mem *.bin);;All Files (*)</source><translation>ISD2360 镜像 (*.mem *.bin);;所有文件 (*)</translation></message>
+    <message><source>Export .mem Image</source><translation>导出 .mem 镜像</translation></message>
+    <message><source>ISD2360 Memory File (*.mem);;All Files (*)</source><translation>ISD2360 内存镜像 (*.mem);;所有文件 (*)</translation></message>
+    <message><source>Export Failed</source><translation>导出失败</translation></message>
+    <message><source>Exported .mem: %1 (%2 bytes)</source><translation>已导出 .mem: %1（%2 字节）</translation></message>
+    <message><source>Export .bin Image</source><translation>导出 .bin 镜像</translation></message>
+    <message><source>Binary Image (*.bin);;All Files (*)</source><translation>二进制镜像 (*.bin);;所有文件 (*)</translation></message>
+    <message><source>Exported .bin: %1 (%2 bytes)</source><translation>已导出 .bin: %1（%2 字节）</translation></message>
+    <message><source>Export C Header</source><translation>导出 C 语言头文件</translation></message>
+    <message><source>C Header (*.h);;All Files (*)</source><translation>C 头文件 (*.h);;所有文件 (*)</translation></message>
+    <message><source>Exported C header: %1</source><translation>已导出 C 头文件: %1</translation></message>
+    <message><source>Abort requested...</source><translation>已请求中止操作...</translation></message>
+    <message><source>Erase Failed</source><translation>擦除失败</translation></message>
+    <message><source>Program Failed</source><translation>烧写失败</translation></message>
+    <message><source>Readback Failed</source><translation>回读失败</translation></message>
+    <message><source>Save Readback Image</source><translation>保存回读镜像</translation></message>
+    <message><source>Binary / MEM (*.bin *.mem);;All Files (*)</source><translation>二进制 / MEM 镜像 (*.bin *.mem);;所有文件 (*)</translation></message>
+    <message><source>Saved readback: %1 (%2 bytes)</source><translation>已保存回读镜像: %1（%2 字节）</translation></message>
+    <message><source>Readback image parsed: %1 VPs, %2 VMs</source><translation>已解析回读镜像: %1 个 VP，%2 个 VM</translation></message>
+    <message><source>Verify Failed</source><translation>校验失败</translation></message>
+    <message><source>Reading ISD2360 chip ID...</source><translation>正在读取 ISD2360 芯片 ID...</translation></message>
+    <message><source>Chip erasing ISD2360...</source><translation>正在全片擦除 ISD2360...</translation></message>
+    <message><source>Erasing ISD2360 range...</source><translation>正在按扇区擦除 ISD2360...</translation></message>
+    <message><source>Erase complete</source><translation>擦除完成</translation></message>
+    <message><source>ISD2360 erase completed</source><translation>ISD2360 擦除完成</translation></message>
+    <message><source>ISD2360 write payload is empty</source><translation>ISD2360 待烧写镜像为空</translation></message>
+    <message><source>Writing ISD2360 memory...</source><translation>正在写入 ISD2360 存储器...</translation></message>
+    <message><source>Verifying ISD2360 CRC32...</source><translation>正在校验 ISD2360 CRC32...</translation></message>
+    <message><source>ISD2360 flash CRC32 mismatch (host 0x%1 vs chip 0x%2)</source><translation>ISD2360 校验 CRC32 不一致（上位机 0x%1 vs 芯片 0x%2）</translation></message>
+    <message><source>Programmed %1 bytes (CRC32: 0x%2)</source><translation>烧写完成 %1 字节（CRC32: 0x%2）</translation></message>
+    <message><source>Reading ISD2360 memory...</source><translation>正在读取 ISD2360 存储器...</translation></message>
+    <message><source>Read %1 bytes (CRC32: 0x%2)</source><translation>回读完成 %1 字节（CRC32: 0x%2）</translation></message>
+    <message><source>Verify payload is empty</source><translation>校验数据为空</translation></message>
+    <message><source>Computing on-chip ISD2360 CRC32...</source><translation>正在计算芯片内部 CRC32...</translation></message>
+    <message><source>CRC32 mismatch (host 0x%1 vs chip 0x%2)</source><translation>CRC32 校验不一致（上位机 0x%1 vs 芯片 0x%2）</translation></message>
+    <message><source>Verify OK (CRC32: 0x%1)</source><translation>CRC32 校验通过（0x%1）</translation></message>
+    <message><source>ISD2360 PWR_UP (0x10) OK</source><translation>ISD2360 上电 PWR_UP (0x10) 成功</translation></message>
+    <message><source>ISD2360 PWR_DN (0x12) OK</source><translation>ISD2360 掉电 PWR_DN (0x12) 成功</translation></message>
+    <message><source>ISD2360 RESET (0x14) OK</source><translation>ISD2360 复位 RESET (0x14) 成功</translation></message>
+    <message><source>ISD2360 STOP (0x2A) OK</source><translation>ISD2360 停止 STOP (0x2A) 成功</translation></message>
+    <message><source>PLAY_VP(0xA6, idx=%1) sent</source><translation>已发送 PLAY_VP(0xA6, 索引=%1)</translation></message>
+    <message><source>EXE_VM(0xB0, idx=%1) sent</source><translation>已发送 EXE_VM(0xB0, 索引=%1)</translation></message>
+    <message><source>Wrote CFG[0x%1] = %2</source><translation>已写入寄存器 CFG[0x%1] = %2</translation></message>
+</context>
 </TS>

@@ -23,6 +23,7 @@ constexpr const char *kKeySerialEncoding = "serial/encoding";
 constexpr const char *kKeySerialTimestamps = "serial/show_timestamps";
 constexpr const char *kKeySerialShowTx = "serial/show_tx";
 constexpr const char *kKeyDesktopRepo = "upgrade/desktop_github_repo";
+constexpr const char *kKeyIsd2360Enabled = "hidden/isd2360Enabled";
 } // namespace
 
 AppConfig &AppConfig::instance()
@@ -258,6 +259,23 @@ void AppConfig::setDesktopGithubRepo(const QString &repo)
         kKeyDesktopRepo,
         cleaned.isEmpty() ? QString::fromLatin1(ProtocolConstants::kDefaultDesktopGithubRepo) : cleaned);
     emit networkSettingsChanged();
+}
+
+bool AppConfig::isd2360Enabled() const
+{
+    QSettings settings;
+    return settings.value(kKeyIsd2360Enabled, false).toBool();
+}
+
+void AppConfig::setIsd2360Enabled(bool enabled)
+{
+    if (this->isd2360Enabled() == enabled)
+    {
+        return;
+    }
+    QSettings settings;
+    settings.setValue(kKeyIsd2360Enabled, enabled);
+    emit isd2360EnabledChanged(enabled);
 }
 
 } // namespace CherryLink

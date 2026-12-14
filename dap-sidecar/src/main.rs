@@ -120,11 +120,11 @@ fn main() {
 mod tests {
     use super::*;
     use flm::{
-        build_probe_rs_family_yaml, map_jlink_core_to_probe_rs, parse_iar_board_xml,
-        parse_iar_flash_xml, parse_jflash_project_device_hint, parse_jlink_devices_xml,
-        FlmSector, ParsedFlm,
+        build_probe_rs_family_yaml, build_probe_rs_family_yaml_multi, map_jlink_core_to_probe_rs,
+        parse_iar_board_xml, parse_iar_flash_xml, parse_jflash_project_device_hint,
+        parse_jlink_devices_xml, parse_pdsc_devices, FlmSector, ParsedFlm,
     };
-    use probe_rs::config::{add_target_from_yaml, families};
+    use probe_rs::config::{add_target_from_yaml, families, get_target_by_name, MemoryRegion};
 
     #[test]
     fn test_builtin_registry_stm32f103() {
@@ -303,5 +303,160 @@ mod tests {
         let _ = std::fs::remove_file(&tmp_bin);
         assert_eq!(fmt, "BIN");
         assert_eq!(bin_segs, vec![(0x0800_0000, b"STM32_BIN_DATA_PAYLOAD".to_vec())]);
+    }
+
+    fn dummy_flm(name: &str, dev_addr: u32, dev_size: u32, sector_size: u32) -> ParsedFlm {
+        ParsedFlm {
+            dev_name: name.to_string(),
+            dev_addr,
+            dev_size,
+            page_size: 512,
+            val_empty: 0xFF,
+            to_prog_ms: 500,
+            to_erase_ms: 2000,
+            sectors: vec![FlmSector {
+                size: sector_size,
+                addr: 0,
+            }],
+            instructions: vec![0x00, 0xBF, 0x70, 0x47],
+            data_section_offset: 4,
+            pc_init: Some(0),
+            pc_uninit: Some(0),
+            pc_erase_all: Some(0),
+            pc_erase_sector: 0,
+            pc_program_page: 0,
+            pc_verify: None,
+        }
+    }
+
+    #[test]
+    fn test_multi_flash_yaml_and_cross_bank_load() {
+        let main_flm = dummy_flm("YTM32B1ME0_Main", 0x0000_0000, 0x0010_0000, 0x800);
+        let dflash_flm = dummy_flm("YTM32B1ME0_Dflash", 0x0010_0000, 0x0004_0000, 0x400);
+        let yaml = build_probe_rs_family_yaml_multi(
+            "TestDualFlashFamily",
+            "YTMicro",
+            "YTM32B1ME05_Sim",
+            &[(main_flm, true), (dflash_flm, true)],
+            0x2000_0000,
+            0x10000,
+            "armv8m",
+        );
+        add_target_from_yaml(yaml.as_bytes()).expect("dual flash YAML must validate");
+        let target = get_target_by_name("YTM32B1ME05_Sim").expect("lookup simulated YTM32");
+
+        let nvm_ranges: Vec<(u64, u64)> = target
+            .memory_map
+            .iter()
+            .filter_map(|m| match m {
+                MemoryRegion::Nvm(n) => Some((n.range.start, n.range.end)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            nvm_ranges,
+            vec![(0x0000_0000, 0x0010_0000), (0x0010_0000, 0x0014_0000)]
+        );
+        assert_eq!(target.flash_algorithms.len(), 2);
+
+        let payload = vec![0xAAu8; 0x0013_0004];
+        let chunks =
+            session::split_segment_by_nvm_regions(&nvm_ranges, 0x0000_0000, &payload)
+                .expect("split cross-bank segment");
+        assert_eq!(chunks.len(), 2);
+        assert_eq!((chunks[0].0, chunks[0].1.len()), (0x0000_0000, 0x0010_0000));
+        assert_eq!((chunks[1].0, chunks[1].1.len()), (0x0010_0000, 0x0003_0004));
+
+        let mut loader1 = target.flash_loader();
+        for (addr, slice) in chunks {
+            loader1
+                .add_data(addr, slice)
+                .expect("stage split chunk into dual-flash FlashLoader");
+        }
+        let mut loader2 = target.flash_loader();
+        loader2
+            .add_data(0x0000_0000, &payload)
+            .expect("stage contiguous cross-bank payload into dual-flash FlashLoader");
+    }
+
+    #[test]
+    fn test_pdsc_multi_algo_subfamily_and_processor() {
+        let pdsc = r#"<package>
+  <vendor>YTMicro</vendor>
+  <devices>
+    <family Dfamily="YTM32B1ME0" Dvendor="YTMicro:123">
+      <processor Dcore="Cortex-M33"/>
+      <memory id="IRAM2" start="0x10000000" size="0x1000"/>
+      <memory id="IRAM1" start="0x20000000" size="0x10000"/>
+      <subFamily DsubFamily="YTM32B1ME05">
+        <algorithm name="Flash\YTM32B1ME0_Main.FLM" start="0x00000000" size="0x00100000" default="1"/>
+        <algorithm name="Flash\YTM32B1ME0_Dflash.FLM" start="0x00100000" size="0x00040000" default="1"/>
+        <device Dname="YTM32B1ME05"/>
+      </subFamily>
+      <subFamily DsubFamily="YTM32B1LE04">
+        <device Dname="YTM32B1LE04"/>
+      </subFamily>
+    </family>
+  </devices>
+</package>"#;
+
+        let devs = parse_pdsc_devices(pdsc);
+        assert_eq!(devs.len(), 2);
+        let me = devs.iter().find(|d| d.name == "YTM32B1ME05").unwrap();
+        assert_eq!(me.vendor, "YTMicro");
+        assert_eq!(me.core_type, "armv8m");
+        assert_eq!((me.ram_start, me.ram_size), (0x2000_0000, 0x10000));
+        assert_eq!(me.algos.len(), 2);
+        assert_eq!(me.algos[0].path, "Flash/YTM32B1ME0_Main.FLM");
+        assert_eq!(me.algos[0].start, Some(0x0000_0000));
+        assert_eq!(me.algos[0].size, Some(0x0010_0000));
+        assert!(me.algos[0].is_default);
+        assert_eq!(me.algos[1].path, "Flash/YTM32B1ME0_Dflash.FLM");
+        assert_eq!(me.algos[1].start, Some(0x0010_0000));
+        assert_eq!(me.algos[1].size, Some(0x0004_0000));
+        assert!(me.algos[1].is_default);
+
+        let le = devs.iter().find(|d| d.name == "YTM32B1LE04").unwrap();
+        assert!(le.algos.is_empty(), "subFamily algorithms must not leak");
+    }
+
+    #[test]
+    fn test_overlapping_algos_only_one_default() {
+        let a1 = dummy_flm("Bank0", 0x0800_0000, 0x20000, 0x800);
+        let a2 = dummy_flm("Bank0", 0x0800_0000, 0x20000, 0x800); // duplicate name + overlap
+        let a3 = dummy_flm("Bank1", 0x0802_0000, 0x20000, 0x800);
+        let yaml = build_probe_rs_family_yaml_multi(
+            "TestOverlapFamily",
+            "TestVendor",
+            "OverlapChip",
+            &[(a1, true), (a2, true), (a3, true)],
+            0x2000_0000,
+            0x8000,
+            "armv7m",
+        );
+        add_target_from_yaml(yaml.as_bytes()).expect("overlap YAML must validate");
+        let target = get_target_by_name("OverlapChip").expect("lookup OverlapChip");
+        assert_eq!(target.flash_algorithms.len(), 3);
+        let default_count = target
+            .flash_algorithms
+            .iter()
+            .filter(|f| f.default)
+            .count();
+        assert_eq!(default_count, 2);
+        let mut loader = target.flash_loader();
+        loader
+            .add_data(0x0800_0000, &vec![0x55u8; 0x30000])
+            .expect("must resolve unambiguous default per bank");
+    }
+
+    #[test]
+    fn test_split_segment_by_nvm_regions_coverage_error() {
+        let nvm = [(0x0000_0000u64, 0x0010_0000u64)];
+        let payload = vec![0xFFu8; 0x0013_0004];
+        let err = session::split_segment_by_nvm_regions(&nvm, 0x0000_0000, &payload)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("0x00100000..0x00130004"), "got: {err}");
+        assert!(err.contains("re-import"), "got: {err}");
     }
 }

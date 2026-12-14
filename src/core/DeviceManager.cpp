@@ -6,6 +6,7 @@
 #include "protocol/ProgrammerProtocol.h"
 #include "transport/UsbBulkTransport.h"
 
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QMetaObject>
 #include <QMutex>
@@ -27,9 +28,11 @@ class DeviceManager::Worker final : public QObject
     Q_OBJECT
 
 public:
-    explicit Worker(std::atomic_bool &cancelFlag, std::atomic_bool &flashAbortFlag)
+    explicit Worker(std::atomic_bool &cancelFlag, std::atomic_bool &flashAbortFlag,
+                    std::atomic_bool &isdAbortFlag)
         : m_cancelFlag(cancelFlag)
         , m_flashAbortFlag(flashAbortFlag)
+        , m_isdAbortFlag(isdAbortFlag)
     {
     }
 
@@ -1311,6 +1314,349 @@ public slots:
             speed, elapsed);
     }
 
+    void handleIsdIdentify(const IsdProgOptions &opts)
+    {
+        QString err;
+        ProgrammerProtocol::IsdChipId id;
+        if (!beginIsdTask(opts, true, err))
+        {
+            emit isdIdentifyFinished(false, id, err);
+            return;
+        }
+        emit isdProgress(0, 1,
+                         QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                     "Reading ISD2360 chip ID..."));
+        const bool ok =
+            ProgrammerProtocol::isdReadId(m_transport, id, opts.useHardwareRdy, &err);
+        endIsdTask(!ok, false);
+        if (ok)
+        {
+            const QString msg =
+                QStringLiteral("%1 (Part=0x%2, Man=0x%3, Type=0x%4, Dev=0x%5, Status=0x%6)")
+                    .arg(id.modelName)
+                    .arg(id.partId, 2, 16, QLatin1Char('0'))
+                    .arg(id.manId, 2, 16, QLatin1Char('0'))
+                    .arg(id.memType, 2, 16, QLatin1Char('0'))
+                    .arg(id.devId, 2, 16, QLatin1Char('0'))
+                    .arg(id.statusByte, 2, 16, QLatin1Char('0'))
+                    .toUpper();
+            emit isdProgress(1, 1, msg);
+            emit isdIdentifyFinished(true, id, msg);
+        }
+        else
+        {
+            emit isdIdentifyFinished(false, id, err);
+        }
+    }
+
+    void handleIsdErase(const IsdProgOptions &opts, bool chipErase, quint32 startAddr,
+                        quint32 endAddr)
+    {
+        QString err;
+        if (!beginIsdTask(opts, true, err))
+        {
+            emit isdEraseFinished(false, err);
+            return;
+        }
+        emit isdProgress(
+            0, 1,
+            chipErase
+                ? QCoreApplication::translate("CherryLink::Isd2360Page", "Chip erasing ISD2360...")
+                : QCoreApplication::translate("CherryLink::Isd2360Page", "Erasing ISD2360 range..."));
+        const bool ok = chipErase
+                            ? ProgrammerProtocol::isdChipErase(m_transport, 15000U, &err)
+                            : ProgrammerProtocol::isdEraseRange(m_transport, startAddr, endAddr,
+                                                                10000U, &err);
+        endIsdTask(!ok, false);
+        emit isdProgress(
+            ok ? 1U : 0U, 1U,
+            ok ? QCoreApplication::translate("CherryLink::Isd2360Page", "Erase complete") : err);
+        emit isdEraseFinished(
+            ok, ok ? QCoreApplication::translate("CherryLink::Isd2360Page", "ISD2360 erase completed")
+                   : err);
+    }
+
+    void handleIsdWrite(const IsdProgOptions &opts, quint32 addr, const QByteArray &data)
+    {
+        if (data.isEmpty())
+        {
+            emit isdWriteFinished(
+                false, 0U,
+                QCoreApplication::translate("CherryLink::Isd2360Page",
+                                            "ISD2360 write payload is empty"));
+            return;
+        }
+        QString err;
+        if (!beginIsdTask(opts, true, err))
+        {
+            emit isdWriteFinished(false, 0U, err);
+            return;
+        }
+
+        const uint32_t totalLen = static_cast<uint32_t>(data.size());
+        bool ok = true;
+        bool streamErr = false;
+        uint32_t devCrc = 0U;
+
+        if (opts.chipEraseBeforeWrite)
+        {
+            emit isdProgress(
+                0, totalLen,
+                QCoreApplication::translate("CherryLink::Isd2360Page", "Chip erasing ISD2360..."));
+            ok = ProgrammerProtocol::isdChipErase(m_transport, 15000U, &err);
+        }
+
+        if (ok)
+        {
+            const uint8_t wrFlags = static_cast<uint8_t>(
+                (opts.useHardwareRdy ? static_cast<uint8_t>(ProgrammerProtocol::IsdFlagWaitRdy)
+                                     : static_cast<uint8_t>(ProgrammerProtocol::IsdFlagFlowDelay)) |
+                (opts.checkMisoInt ? static_cast<uint8_t>(ProgrammerProtocol::IsdFlagCheckMisoInt)
+                                   : static_cast<uint8_t>(0U)));
+            const uint16_t delayUs = opts.useHardwareRdy ? 0U : opts.byteDelayUs;
+            emit isdProgress(
+                0, totalLen,
+                QCoreApplication::translate("CherryLink::Isd2360Page", "Writing ISD2360 memory..."));
+            ok = ProgrammerProtocol::isdWriteStream(
+                m_transport, wrFlags, delayUs, opts.rdyTimeoutMs, addr, data, &devCrc,
+                [this](uint32_t done, uint32_t total) {
+                    emit isdProgress(done, total,
+                                     QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                                 "Writing ISD2360 memory..."));
+                },
+                &m_isdAbortFlag, &err);
+            streamErr = !ok;
+        }
+
+        const uint32_t hostCrc = ProgrammerProtocol::calcIeeeCrc32(
+            reinterpret_cast<const uint8_t *>(data.constData()), static_cast<size_t>(data.size()));
+
+        if (ok && opts.verifyAfterWrite)
+        {
+            const uint8_t rdFlags = opts.useHardwareRdy ? ProgrammerProtocol::IsdFlagWaitRdy
+                                                        : ProgrammerProtocol::IsdFlagFlowDelay;
+            const uint16_t rdDelay = opts.useHardwareRdy ? 0U : opts.addrDelayUs;
+            uint32_t chipCrc = 0U;
+            emit isdProgress(
+                totalLen, totalLen,
+                QCoreApplication::translate("CherryLink::Isd2360Page",
+                                            "Verifying ISD2360 CRC32..."));
+            ok = ProgrammerProtocol::isdVerifyCrc32(m_transport, rdFlags, rdDelay, opts.rdyTimeoutMs,
+                                                    addr, totalLen, chipCrc, nullptr, &err);
+            if (ok && chipCrc != hostCrc)
+            {
+                ok = false;
+                err = QCoreApplication::translate(
+                          "CherryLink::Isd2360Page",
+                          "ISD2360 flash CRC32 mismatch (host 0x%1 vs chip 0x%2)")
+                          .arg(QStringLiteral("%1").arg(hostCrc, 8, 16, QLatin1Char('0')).toUpper())
+                          .arg(QStringLiteral("%1").arg(chipCrc, 8, 16, QLatin1Char('0')).toUpper());
+            }
+        }
+
+        endIsdTask(!ok, streamErr);
+        const QString msg =
+            ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
+                                             "Programmed %1 bytes (CRC32: 0x%2)")
+                     .arg(totalLen)
+                     .arg(QStringLiteral("%1").arg(hostCrc, 8, 16, QLatin1Char('0')).toUpper())
+               : err;
+        emit isdProgress(ok ? totalLen : 0U, totalLen, msg);
+        emit isdWriteFinished(ok, hostCrc, msg);
+    }
+
+    void handleIsdRead(const IsdProgOptions &opts, quint32 addr, quint32 length)
+    {
+        QString err;
+        if (!beginIsdTask(opts, true, err))
+        {
+            emit isdReadFinished(false, QByteArray(), 0U, err);
+            return;
+        }
+
+        const uint8_t rdFlags = opts.useHardwareRdy ? ProgrammerProtocol::IsdFlagWaitRdy
+                                                    : ProgrammerProtocol::IsdFlagFlowDelay;
+        const uint16_t rdDelay = opts.useHardwareRdy ? 0U : opts.addrDelayUs;
+        QByteArray data;
+        uint32_t devCrc = 0U;
+
+        emit isdProgress(
+            0, length,
+            QCoreApplication::translate("CherryLink::Isd2360Page", "Reading ISD2360 memory..."));
+        const bool ok = ProgrammerProtocol::isdReadStream(
+            m_transport, rdFlags, rdDelay, opts.rdyTimeoutMs, addr, length, data, &devCrc,
+            [this](uint32_t done, uint32_t total) {
+                emit isdProgress(done, total,
+                                 QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                             "Reading ISD2360 memory..."));
+            },
+            &m_isdAbortFlag, &err);
+
+        endIsdTask(!ok, !ok);
+        const QString msg =
+            ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
+                                             "Read %1 bytes (CRC32: 0x%2)")
+                     .arg(data.size())
+                     .arg(QStringLiteral("%1").arg(devCrc, 8, 16, QLatin1Char('0')).toUpper())
+               : err;
+        emit isdProgress(ok ? length : 0U, length, msg);
+        emit isdReadFinished(ok, data, devCrc, msg);
+    }
+
+    void handleIsdVerify(const IsdProgOptions &opts, quint32 addr, const QByteArray &expectedData)
+    {
+        if (expectedData.isEmpty())
+        {
+            emit isdVerifyFinished(
+                false, 0U, 0U,
+                QCoreApplication::translate("CherryLink::Isd2360Page", "Verify payload is empty"));
+            return;
+        }
+        QString err;
+        if (!beginIsdTask(opts, true, err))
+        {
+            emit isdVerifyFinished(false, 0U, 0U, err);
+            return;
+        }
+
+        const uint32_t totalLen = static_cast<uint32_t>(expectedData.size());
+        const uint32_t hostCrc = ProgrammerProtocol::calcIeeeCrc32(
+            reinterpret_cast<const uint8_t *>(expectedData.constData()),
+            static_cast<size_t>(expectedData.size()));
+        const uint8_t rdFlags = opts.useHardwareRdy ? ProgrammerProtocol::IsdFlagWaitRdy
+                                                    : ProgrammerProtocol::IsdFlagFlowDelay;
+        const uint16_t rdDelay = opts.useHardwareRdy ? 0U : opts.addrDelayUs;
+        uint32_t chipCrc = 0U;
+
+        emit isdProgress(0, totalLen,
+                         QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                     "Computing on-chip ISD2360 CRC32..."));
+        bool ok = ProgrammerProtocol::isdVerifyCrc32(
+            m_transport, rdFlags, rdDelay, opts.rdyTimeoutMs, addr, totalLen, chipCrc, nullptr,
+            &err);
+        if (ok && chipCrc != hostCrc)
+        {
+            ok = false;
+            err = QCoreApplication::translate("CherryLink::Isd2360Page",
+                                              "CRC32 mismatch (host 0x%1 vs chip 0x%2)")
+                      .arg(QStringLiteral("%1").arg(hostCrc, 8, 16, QLatin1Char('0')).toUpper())
+                      .arg(QStringLiteral("%1").arg(chipCrc, 8, 16, QLatin1Char('0')).toUpper());
+        }
+        endIsdTask(!ok, false);
+        const QString msg =
+            ok ? QCoreApplication::translate("CherryLink::Isd2360Page", "Verify OK (CRC32: 0x%1)")
+                     .arg(QStringLiteral("%1").arg(chipCrc, 8, 16, QLatin1Char('0')).toUpper())
+               : err;
+        emit isdProgress(ok ? totalLen : 0U, totalLen, msg);
+        emit isdVerifyFinished(ok, hostCrc, chipCrc, msg);
+    }
+
+    void handleIsdControl(const IsdProgOptions &opts, IsdControlAction action, quint16 index,
+                          quint8 regAddr, const QByteArray &payload)
+    {
+        const bool needPowerInit =
+            (action != IsdControlAction::PowerDown && action != IsdControlAction::Reset &&
+             action != IsdControlAction::ReadStatus);
+        QString err;
+        if (!beginIsdTask(opts, needPowerInit, err))
+        {
+            emit isdControlFinished(false, err, QByteArray());
+            return;
+        }
+
+        bool ok = false;
+        QByteArray rxData;
+        QString summary;
+        const bool waitRdy = opts.useHardwareRdy;
+
+        switch (action)
+        {
+        case IsdControlAction::PowerUp:
+            ok = true; // already powered up via beginIsdTask
+            summary = QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                  "ISD2360 PWR_UP (0x10) OK");
+            break;
+        case IsdControlAction::PowerDown:
+            ok = ProgrammerProtocol::isdSimpleCmd(m_transport, 0x12U, false, &err);
+            summary = ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                       "ISD2360 PWR_DN (0x12) OK")
+                         : err;
+            break;
+        case IsdControlAction::Reset:
+            ok = ProgrammerProtocol::isdSimpleCmd(m_transport, 0x14U, false, &err);
+            summary = ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                       "ISD2360 RESET (0x14) OK")
+                         : err;
+            break;
+        case IsdControlAction::Stop:
+            ok = ProgrammerProtocol::isdSimpleCmd(m_transport, 0x2AU, false, &err);
+            summary = ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                       "ISD2360 STOP (0x2A) OK")
+                         : err;
+            break;
+        case IsdControlAction::ReadStatus:
+        {
+            uint8_t st = 0U;
+            uint8_t rdy = 0U;
+            uint8_t intr = 0U;
+            ok = ProgrammerProtocol::isdReadStatus(m_transport, st, &rdy, &err);
+            if (ok)
+            {
+                (void)ProgrammerProtocol::isdReadInt(m_transport, st, intr, nullptr);
+                rxData.append(static_cast<char>(st));
+                rxData.append(static_cast<char>(intr));
+                rxData.append(static_cast<char>(rdy));
+                summary = QStringLiteral("STATUS=0x%1 INT=0x%2 RDY_PIN=%3")
+                              .arg(st, 2, 16, QLatin1Char('0'))
+                              .arg(intr, 2, 16, QLatin1Char('0'))
+                              .arg(rdy)
+                              .toUpper();
+            }
+            else
+            {
+                summary = err;
+            }
+            break;
+        }
+        case IsdControlAction::PlayVp:
+            ok = ProgrammerProtocol::isdPlayVp(m_transport, index, waitRdy, &err);
+            summary = ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                       "PLAY_VP(0xA6, idx=%1) sent")
+                               .arg(index)
+                         : err;
+            break;
+        case IsdControlAction::ExeVm:
+            ok = ProgrammerProtocol::isdExeVm(m_transport, index, waitRdy, &err);
+            summary = ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                       "EXE_VM(0xB0, idx=%1) sent")
+                               .arg(index)
+                         : err;
+            break;
+        case IsdControlAction::ReadCfgReg:
+        {
+            const uint8_t len = static_cast<uint8_t>(qBound<int>(1, static_cast<int>(index), 64));
+            ok = ProgrammerProtocol::isdReadCfgReg(m_transport, regAddr, len, rxData, waitRdy, &err);
+            summary = ok ? QStringLiteral("CFG[0x%1] = %2")
+                               .arg(regAddr, 2, 16, QLatin1Char('0'))
+                               .arg(QString::fromLatin1(rxData.toHex(' ')))
+                               .toUpper()
+                         : err;
+            break;
+        }
+        case IsdControlAction::WriteCfgReg:
+            ok = ProgrammerProtocol::isdWriteCfgReg(m_transport, regAddr, payload, waitRdy, &err);
+            summary = ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
+                                                       "Wrote CFG[0x%1] = %2")
+                               .arg(QStringLiteral("%1").arg(regAddr, 2, 16, QLatin1Char('0')).toUpper())
+                               .arg(QString::fromLatin1(payload.toHex(' ')).toUpper())
+                         : err;
+            break;
+        }
+
+        endIsdTask(!ok, false);
+        emit isdControlFinished(ok, summary, rxData);
+    }
+
     void setExternalLocked(bool locked)
     {
         bool changed = false;
@@ -1355,7 +1701,77 @@ signals:
     void flashOperationFinished(bool ok, const QString &message, double speedKBps,
                                 double elapsedSec);
 
+    void isdProgress(quint32 done, quint32 total, const QString &stage);
+    void isdIdentifyFinished(bool ok, const CherryLink::ProgrammerProtocol::IsdChipId &id,
+                             const QString &message);
+    void isdEraseFinished(bool ok, const QString &message);
+    void isdWriteFinished(bool ok, quint32 crc32, const QString &message);
+    void isdReadFinished(bool ok, const QByteArray &data, quint32 crc32,
+                           const QString &message);
+    void isdVerifyFinished(bool ok, quint32 hostCrc, quint32 chipCrc, const QString &message);
+    void isdControlFinished(bool ok, const QString &summary, const QByteArray &rxData);
+
 private:
+    bool beginIsdTask(const IsdProgOptions &opts, bool powerUpInit, QString &errOut)
+    {
+        if (m_busyOperation || state() != DeviceState::Idle || !m_transport.isOpen())
+        {
+            errOut = QStringLiteral("Device must be connected and Idle before ISD2360 operation");
+            return false;
+        }
+        if (m_transport.openedDeviceInfo().isBootloader)
+        {
+            errOut = QStringLiteral("Device is in Bootloader mode");
+            return false;
+        }
+        const DeviceIdentity id = identity();
+        if ((id.progCapMask & ProgrammerProtocol::ProgCapIsd2360) == 0U)
+        {
+            errOut = QStringLiteral(
+                "Current CherryLink firmware does not advertise PROG_CAP_ISD2360 capability. "
+                "Please upgrade probe firmware first.");
+            return false;
+        }
+
+        m_busyOperation = true;
+        m_isdAbortFlag.store(false);
+        setLocked(true);
+
+        uint32_t actualHz = 0U;
+        if (!DapProtocol::enterProgMode(m_transport, DapProtocol::ProgBusIsd2360, 0x00U,
+                                        opts.spiClockHz, &actualHz, &errOut))
+        {
+            setLocked(false);
+            m_busyOperation = false;
+            return false;
+        }
+        setState(DeviceState::FlashMode, PinoutMode::Isd2360);
+
+        if (powerUpInit)
+        {
+            if (!ProgrammerProtocol::isdPowerUpAndInit(m_transport, opts.useHardwareRdy, &errOut))
+            {
+                endIsdTask(true, false);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void endIsdTask(bool hadError, bool wasStreaming)
+    {
+        if ((hadError || m_isdAbortFlag.load()) && m_transport.isOpen())
+        {
+            recoverProgrammerLink(wasStreaming);
+        }
+        if (m_transport.isOpen())
+        {
+            (void)DapProtocol::exitProgMode(m_transport, nullptr);
+        }
+        setState(DeviceState::Idle, PinoutMode::Idle);
+        setLocked(false);
+        m_busyOperation = false;
+    }
     bool beginFlashTask(const ChipEntry &chip, uint32_t clkHz, QString &errOut)
     {
         if (m_busyOperation || state() != DeviceState::Idle || !m_transport.isOpen())
@@ -1955,6 +2371,7 @@ private:
 
     std::atomic_bool &m_cancelFlag;
     std::atomic_bool &m_flashAbortFlag;
+    std::atomic_bool &m_isdAbortFlag;
     UsbBulkTransport m_transport;
     QTimer *m_pollTimer = nullptr;
 };
@@ -1980,6 +2397,9 @@ void DeviceManager::registerMetaTypes()
     qRegisterMetaType<FirmwareImage>("CherryLink::FirmwareImage");
     qRegisterMetaType<ChipEntry>("CherryLink::ChipEntry");
     qRegisterMetaType<ProgrammerProtocol::SfdpInfo>("CherryLink::ProgrammerProtocol::SfdpInfo");
+    qRegisterMetaType<IsdProgOptions>("CherryLink::IsdProgOptions");
+    qRegisterMetaType<IsdControlAction>("CherryLink::IsdControlAction");
+    qRegisterMetaType<ProgrammerProtocol::IsdChipId>("CherryLink::ProgrammerProtocol::IsdChipId");
 }
 
 bool DeviceManager::matchesUsbTarget(const UsbDeviceInfo &candidate,
@@ -2009,7 +2429,7 @@ DeviceManager::DeviceManager(QObject *parent)
     registerMetaTypes();
 
     m_workerThread = new QThread(this);
-    m_worker = new Worker(m_upgradeCancelRequested, m_flashAbortRequested);
+    m_worker = new Worker(m_upgradeCancelRequested, m_flashAbortRequested, m_isdAbortRequested);
     m_worker->moveToThread(m_workerThread);
 
     connect(m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
@@ -2044,6 +2464,20 @@ DeviceManager::DeviceManager(QObject *parent)
             Qt::QueuedConnection);
     connect(m_worker, &Worker::flashOperationFinished, this,
             &DeviceManager::flashOperationFinished, Qt::QueuedConnection);
+    connect(m_worker, &Worker::isdProgress, this, &DeviceManager::isdProgress,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::isdIdentifyFinished, this, &DeviceManager::isdIdentifyFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::isdEraseFinished, this, &DeviceManager::isdEraseFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::isdWriteFinished, this, &DeviceManager::isdWriteFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::isdReadFinished, this, &DeviceManager::isdReadFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::isdVerifyFinished, this, &DeviceManager::isdVerifyFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::isdControlFinished, this, &DeviceManager::isdControlFinished,
+            Qt::QueuedConnection);
 }
 
 DeviceManager::~DeviceManager()
@@ -2244,6 +2678,86 @@ void DeviceManager::runFlashBlankCheck(const ChipEntry &chip, quint32 clkHz)
 void DeviceManager::requestAbortFlashOperation()
 {
     m_flashAbortRequested.store(true);
+}
+
+void DeviceManager::runIsdIdentify(const IsdProgOptions &opts)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, opts]() { m_worker->handleIsdIdentify(opts); },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runIsdErase(const IsdProgOptions &opts, bool chipErase,
+                                quint32 startAddr, quint32 endAddr)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, opts, chipErase, startAddr, endAddr]() {
+                m_worker->handleIsdErase(opts, chipErase, startAddr, endAddr);
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runIsdWrite(const IsdProgOptions &opts, quint32 addr, const QByteArray &data)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, opts, addr, data]() { m_worker->handleIsdWrite(opts, addr, data); },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runIsdRead(const IsdProgOptions &opts, quint32 addr, quint32 length)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, opts, addr, length]() { m_worker->handleIsdRead(opts, addr, length); },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runIsdVerify(const IsdProgOptions &opts, quint32 addr,
+                                 const QByteArray &expectedData)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, opts, addr, expectedData]() {
+                m_worker->handleIsdVerify(opts, addr, expectedData);
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runIsdControl(const IsdProgOptions &opts, IsdControlAction action,
+                                  quint16 index, quint8 regAddr, const QByteArray &payload)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, opts, action, index, regAddr, payload]() {
+                m_worker->handleIsdControl(opts, action, index, regAddr, payload);
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::requestAbortIsdOperation()
+{
+    m_isdAbortRequested.store(true);
 }
 
 void DeviceManager::setExternalOperationLocked(bool locked)

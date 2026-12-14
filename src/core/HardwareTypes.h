@@ -29,7 +29,8 @@ enum class PinoutMode
     Jtag,
     Spi,
     I2c,
-    Microwire
+    Microwire,
+    Isd2360
 };
 
 /**
@@ -86,7 +87,7 @@ inline constexpr uint32_t kChipSramEnd = 0x20008000U;
 
 inline constexpr const char *kDefaultGithubRepo = "SecondHandCoder/CherryLink";
 inline constexpr const char *kDefaultDesktopGithubRepo = "SecondHandCoder/CherryLinkDesktop";
-inline constexpr const char *kDesktopVersionTag = "v20261207";
+inline constexpr const char *kDesktopVersionTag = "v20261214";
 inline constexpr const char *kGithubApiLatestTemplate =
     "https://api.github.com/repos/%1/releases/latest";
 } // namespace ProtocolConstants
@@ -105,6 +106,8 @@ inline QString pinoutModeTag(PinoutMode mode)
         return QStringLiteral("I2C");
     case PinoutMode::Microwire:
         return QStringLiteral("MW");
+    case PinoutMode::Isd2360:
+        return QStringLiteral("ISD");
     case PinoutMode::Idle:
     default:
         return QStringLiteral("IDLE");

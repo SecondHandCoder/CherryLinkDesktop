@@ -491,4 +491,168 @@ Close CherryLink Desktop now, incrementally replace the application executable (
     <message><source>Windows WinUSB/CDC driver installation is only applicable on Windows.</source><translation>Windows WinUSB/CDC driver installation is only applicable on Windows.</translation></message>
     <message><source>Windows 10/11 natively supports MS OS 2.0 WinUSB and USB-CDC without drivers. Do not install Windows 7 INF drivers on Windows 10/11.</source><translation>Windows 10/11 natively supports MS OS 2.0 WinUSB and USB-CDC without drivers. Do not install Windows 7 INF drivers on Windows 10/11.</translation></message>
 </context>
+<context>
+    <name>CherryLink::MainWindow</name>
+    <message><source>ISD2360</source><translation>ISD2360</translation></message>
+</context>
+<context>
+    <name>CherryLink::SettingsPage</name>
+    <message><source>ISD2360 Tool</source><translation>ISD2360 Tool</translation></message>
+    <message><source>Hidden ISD2360 Voice Studio unlocked.</source><translation>Hidden ISD2360 Voice Studio unlocked.</translation></message>
+    <message><source>ISD2360 Voice Studio hidden.</source><translation>ISD2360 Voice Studio hidden.</translation></message>
+</context>
+<context>
+    <name>CherryLink::PinoutDiagramWidget</name>
+    <message><source>ISD2360 uses SPI Mode 3 (SCK/MOSI/MISO/CS#) + CN1.11 (UART RX) as RDY/BSYB; CDC UART pauses during programming.</source><translation>ISD2360 uses SPI Mode 3 (SCK/MOSI/MISO/CS#) + CN1.11 (UART RX) as RDY/BSYB; CDC UART pauses during programming.</translation></message>
+</context>
+<context>
+    <name>CherryLink::Isd2360Page</name>
+    <message><source>ISD2360 Voice Studio</source><translation>ISD2360 Voice Studio</translation></message>
+    <message><source>Offline WAV compression, Voice Macro authoring, and SPI Mode 3 programming</source><translation>Offline WAV compression, Voice Macro authoring, and SPI Mode 3 programming</translation></message>
+    <message><source>New</source><translation>New</translation></message>
+    <message><source>Open Project</source><translation>Open Project</translation></message>
+    <message><source>Save Project</source><translation>Save Project</translation></message>
+    <message><source>Hide ISD2360</source><translation>Hide ISD2360</translation></message>
+    <message><source>SPI Clock:</source><translation>SPI Clock:</translation></message>
+    <message><source>2.25 MHz (Default)</source><translation>2.25 MHz (Default)</translation></message>
+    <message><source>Flow Control:</source><translation>Flow Control:</translation></message>
+    <message><source>Hardware RDY/BSYB (CN1.11)</source><translation>Hardware RDY/BSYB (CN1.11)</translation></message>
+    <message><source>Software Fixed Delay</source><translation>Software Fixed Delay</translation></message>
+    <message><source>Write Delay:</source><translation>Write Delay:</translation></message>
+    <message><source>Capacity:</source><translation>Capacity:</translation></message>
+    <message><source>128 KB (32 sectors)</source><translation>128 KB (32 sectors)</translation></message>
+    <message><source>256 KB (64 sectors)</source><translation>256 KB (64 sectors)</translation></message>
+    <message><source>512 KB (128 sectors)</source><translation>512 KB (128 sectors)</translation></message>
+    <message><source>1024 KB (256 sectors)</source><translation>1024 KB (256 sectors)</translation></message>
+    <message><source>Chip: Not identified</source><translation>Chip: Not identified</translation></message>
+    <message><source>Voice Prompts (VP)</source><translation>Voice Prompts (VP)</translation></message>
+    <message><source>Voice Macros (VM)</source><translation>Voice Macros (VM)</translation></message>
+    <message><source>Image &amp; Program</source><translation>Image &amp; Program</translation></message>
+    <message><source>Add WAV...</source><translation>Add WAV...</translation></message>
+    <message><source>Remove</source><translation>Remove</translation></message>
+    <message><source>Up</source><translation>Up</translation></message>
+    <message><source>Down</source><translation>Down</translation></message>
+    <message><source>Preview Original</source><translation>Preview Original</translation></message>
+    <message><source>Preview Encoded</source><translation>Preview Encoded</translation></message>
+    <message><source>Stop Audio</source><translation>Stop Audio</translation></message>
+    <message><source>Idx</source><translation>Idx</translation></message>
+    <message><source>Name</source><translation>Name</translation></message>
+    <message><source>Src Hz</source><translation>Src Hz</translation></message>
+    <message><source>Target Rate</source><translation>Target Rate</translation></message>
+    <message><source>Compression</source><translation>Compression</translation></message>
+    <message><source>Size</source><translation>Size</translation></message>
+    <message><source>Duration</source><translation>Duration</translation></message>
+    <message><source>+ Add VM</source><translation>+ Add VM</translation></message>
+    <message><source>- Remove</source><translation>- Remove</translation></message>
+    <message><source>+ Add Step</source><translation>+ Add Step</translation></message>
+    <message><source>- Remove Step</source><translation>- Remove Step</translation></message>
+    <message><source>#</source><translation>#</translation></message>
+    <message><source>Instruction</source><translation>Instruction</translation></message>
+    <message><source>Param 1</source><translation>Param 1</translation></message>
+    <message><source>Param 2</source><translation>Param 2</translation></message>
+    <message><source>Compiled Hex:</source><translation>Compiled Hex:</translation></message>
+    <message><source>MP_CFG:</source><translation>MP_CFG:</translation></message>
+    <message><source>PMP:</source><translation>PMP:</translation></message>
+    <message><source>Build Image</source><translation>Build Image</translation></message>
+    <message><source>Import .mem/.bin</source><translation>Import .mem/.bin</translation></message>
+    <message><source>Export .mem</source><translation>Export .mem</translation></message>
+    <message><source>Export .bin</source><translation>Export .bin</translation></message>
+    <message><source>Export .h</source><translation>Export .h</translation></message>
+    <message><source>Chip Erase Before Write</source><translation>Chip Erase Before Write</translation></message>
+    <message><source>Verify On-Chip CRC32</source><translation>Verify On-Chip CRC32</translation></message>
+    <message><source>Identify</source><translation>Identify</translation></message>
+    <message><source>Chip Erase</source><translation>Chip Erase</translation></message>
+    <message><source>Build &amp; Program</source><translation>Build &amp; Program</translation></message>
+    <message><source>Verify CRC32</source><translation>Verify CRC32</translation></message>
+    <message><source>Readback</source><translation>Readback</translation></message>
+    <message><source>Abort</source><translation>Abort</translation></message>
+    <message><source>PWR_UP</source><translation>PWR_UP</translation></message>
+    <message><source>PWR_DN</source><translation>PWR_DN</translation></message>
+    <message><source>RESET</source><translation>RESET</translation></message>
+    <message><source>STOP</source><translation>STOP</translation></message>
+    <message><source>READ_STATUS</source><translation>READ_STATUS</translation></message>
+    <message><source>PLAY_VP (Idx)</source><translation>PLAY_VP (Idx)</translation></message>
+    <message><source>EXE_VM (Idx)</source><translation>EXE_VM (Idx)</translation></message>
+    <message><source>RD_CFG</source><translation>RD_CFG</translation></message>
+    <message><source>WR_CFG</source><translation>WR_CFG</translation></message>
+    <message><source>Loaded project: %1</source><translation>Loaded project: %1</translation></message>
+    <message><source>Created new ISD2360 project</source><translation>Created new ISD2360 project</translation></message>
+    <message><source>Open ISD2360 Project</source><translation>Open ISD2360 Project</translation></message>
+    <message><source>ISD2360 Project (*.isdproj.json *.json);;All Files (*)</source><translation>ISD2360 Project (*.isdproj.json *.json);;All Files (*)</translation></message>
+    <message><source>Open Failed</source><translation>Open Failed</translation></message>
+    <message><source>Opened project: %1</source><translation>Opened project: %1</translation></message>
+    <message><source>Save ISD2360 Project</source><translation>Save ISD2360 Project</translation></message>
+    <message><source>ISD2360 Project (*.isdproj.json *.json)</source><translation>ISD2360 Project (*.isdproj.json *.json)</translation></message>
+    <message><source>Save Failed</source><translation>Save Failed</translation></message>
+    <message><source>Saved project: %1</source><translation>Saved project: %1</translation></message>
+    <message><source>Skipped %1: %2</source><translation>Skipped %1: %2</translation></message>
+    <message><source>Encode failed %1: %2</source><translation>Encode failed %1: %2</translation></message>
+    <message><source>Added %1 Voice Prompt(s)</source><translation>Added %1 Voice Prompt(s)</translation></message>
+    <message><source>Select WAV Files</source><translation>Select WAV Files</translation></message>
+    <message><source>WAV Audio (*.wav *.WAV);;All Files (*)</source><translation>WAV Audio (*.wav *.WAV);;All Files (*)</translation></message>
+    <message><source>Original PCM unavailable; playing decoded preview instead.</source><translation>Original PCM unavailable; playing decoded preview instead.</translation></message>
+    <message><source>Decode preview failed: %1</source><translation>Decode preview failed: %1</translation></message>
+    <message><source> [SYS]</source><translation> [SYS]</translation></message>
+    <message><source>CFG (WR_CFG_REG)</source><translation>CFG (WR_CFG_REG)</translation></message>
+    <message><source>PLAY_VP</source><translation>PLAY_VP</translation></message>
+    <message><source>LOOP_VP</source><translation>LOOP_VP</translation></message>
+    <message><source>WAIT_CNTR_INT</source><translation>WAIT_CNTR_INT</translation></message>
+    <message><source>EXE_VM</source><translation>EXE_VM</translation></message>
+    <message><source>PD (Power Down)</source><translation>PD (Power Down)</translation></message>
+    <message><source>Finish (0xFF)</source><translation>Finish (0xFF)</translation></message>
+    <message><source>RawHex</source><translation>RawHex</translation></message>
+    <message><source>(No VP)</source><translation>(No VP)</translation></message>
+    <message><source>e.g. B8 08 02 03</source><translation>e.g. B8 08 02 03</translation></message>
+    <message><source>Used: %1 B (%2 x 4KB blocks) / %3 KB</source><translation>Used: %1 B (%2 x 4KB blocks) / %3 KB</translation></message>
+    <message><source>Build Failed</source><translation>Build Failed</translation></message>
+    <message><source>Build failed: %1</source><translation>Build failed: %1</translation></message>
+    <message><source>Built ISD2360 image: %1 bytes (%2 sectors, %3 VPs, %4 VMs)</source><translation>Built ISD2360 image: %1 bytes (%2 sectors, %3 VPs, %4 VMs)</translation></message>
+    <message><source>Import Failed</source><translation>Import Failed</translation></message>
+    <message><source>Cannot open %1</source><translation>Cannot open %1</translation></message>
+    <message><source>Imported image %1 (%2 bytes, %3 VPs)</source><translation>Imported image %1 (%2 bytes, %3 VPs)</translation></message>
+    <message><source>Import ISD2360 Image</source><translation>Import ISD2360 Image</translation></message>
+    <message><source>ISD2360 Images (*.mem *.bin);;All Files (*)</source><translation>ISD2360 Images (*.mem *.bin);;All Files (*)</translation></message>
+    <message><source>Export .mem Image</source><translation>Export .mem Image</translation></message>
+    <message><source>ISD2360 Memory File (*.mem);;All Files (*)</source><translation>ISD2360 Memory File (*.mem);;All Files (*)</translation></message>
+    <message><source>Export Failed</source><translation>Export Failed</translation></message>
+    <message><source>Exported .mem: %1 (%2 bytes)</source><translation>Exported .mem: %1 (%2 bytes)</translation></message>
+    <message><source>Export .bin Image</source><translation>Export .bin Image</translation></message>
+    <message><source>Binary Image (*.bin);;All Files (*)</source><translation>Binary Image (*.bin);;All Files (*)</translation></message>
+    <message><source>Exported .bin: %1 (%2 bytes)</source><translation>Exported .bin: %1 (%2 bytes)</translation></message>
+    <message><source>Export C Header</source><translation>Export C Header</translation></message>
+    <message><source>C Header (*.h);;All Files (*)</source><translation>C Header (*.h);;All Files (*)</translation></message>
+    <message><source>Exported C header: %1</source><translation>Exported C header: %1</translation></message>
+    <message><source>Abort requested...</source><translation>Abort requested...</translation></message>
+    <message><source>Erase Failed</source><translation>Erase Failed</translation></message>
+    <message><source>Program Failed</source><translation>Program Failed</translation></message>
+    <message><source>Readback Failed</source><translation>Readback Failed</translation></message>
+    <message><source>Save Readback Image</source><translation>Save Readback Image</translation></message>
+    <message><source>Binary / MEM (*.bin *.mem);;All Files (*)</source><translation>Binary / MEM (*.bin *.mem);;All Files (*)</translation></message>
+    <message><source>Saved readback: %1 (%2 bytes)</source><translation>Saved readback: %1 (%2 bytes)</translation></message>
+    <message><source>Readback image parsed: %1 VPs, %2 VMs</source><translation>Readback image parsed: %1 VPs, %2 VMs</translation></message>
+    <message><source>Verify Failed</source><translation>Verify Failed</translation></message>
+    <message><source>Reading ISD2360 chip ID...</source><translation>Reading ISD2360 chip ID...</translation></message>
+    <message><source>Chip erasing ISD2360...</source><translation>Chip erasing ISD2360...</translation></message>
+    <message><source>Erasing ISD2360 range...</source><translation>Erasing ISD2360 range...</translation></message>
+    <message><source>Erase complete</source><translation>Erase complete</translation></message>
+    <message><source>ISD2360 erase completed</source><translation>ISD2360 erase completed</translation></message>
+    <message><source>ISD2360 write payload is empty</source><translation>ISD2360 write payload is empty</translation></message>
+    <message><source>Writing ISD2360 memory...</source><translation>Writing ISD2360 memory...</translation></message>
+    <message><source>Verifying ISD2360 CRC32...</source><translation>Verifying ISD2360 CRC32...</translation></message>
+    <message><source>ISD2360 flash CRC32 mismatch (host 0x%1 vs chip 0x%2)</source><translation>ISD2360 flash CRC32 mismatch (host 0x%1 vs chip 0x%2)</translation></message>
+    <message><source>Programmed %1 bytes (CRC32: 0x%2)</source><translation>Programmed %1 bytes (CRC32: 0x%2)</translation></message>
+    <message><source>Reading ISD2360 memory...</source><translation>Reading ISD2360 memory...</translation></message>
+    <message><source>Read %1 bytes (CRC32: 0x%2)</source><translation>Read %1 bytes (CRC32: 0x%2)</translation></message>
+    <message><source>Verify payload is empty</source><translation>Verify payload is empty</translation></message>
+    <message><source>Computing on-chip ISD2360 CRC32...</source><translation>Computing on-chip ISD2360 CRC32...</translation></message>
+    <message><source>CRC32 mismatch (host 0x%1 vs chip 0x%2)</source><translation>CRC32 mismatch (host 0x%1 vs chip 0x%2)</translation></message>
+    <message><source>Verify OK (CRC32: 0x%1)</source><translation>Verify OK (CRC32: 0x%1)</translation></message>
+    <message><source>ISD2360 PWR_UP (0x10) OK</source><translation>ISD2360 PWR_UP (0x10) OK</translation></message>
+    <message><source>ISD2360 PWR_DN (0x12) OK</source><translation>ISD2360 PWR_DN (0x12) OK</translation></message>
+    <message><source>ISD2360 RESET (0x14) OK</source><translation>ISD2360 RESET (0x14) OK</translation></message>
+    <message><source>ISD2360 STOP (0x2A) OK</source><translation>ISD2360 STOP (0x2A) OK</translation></message>
+    <message><source>PLAY_VP(0xA6, idx=%1) sent</source><translation>PLAY_VP(0xA6, idx=%1) sent</translation></message>
+    <message><source>EXE_VM(0xB0, idx=%1) sent</source><translation>EXE_VM(0xB0, idx=%1) sent</translation></message>
+    <message><source>Wrote CFG[0x%1] = %2</source><translation>Wrote CFG[0x%1] = %2</translation></message>
+</context>
 </TS>

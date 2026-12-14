@@ -14,9 +14,11 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSizePolicy>
@@ -61,6 +63,24 @@ SettingsPage::SettingsPage(QWidget *parent)
 
     m_titleLabel = new QLabel(contentWidget);
     m_titleLabel->setObjectName(QStringLiteral("PageTitle"));
+    m_titleLabel->installEventFilter(this);
+
+    m_titleTapTimer = new QTimer(this);
+    m_titleTapTimer->setSingleShot(true);
+    m_titleTapTimer->setInterval(2000);
+    connect(m_titleTapTimer, &QTimer::timeout, this, [this]() {
+        const int taps = m_titleTapCount;
+        m_titleTapCount = 0;
+        if (taps == 5)
+        {
+            const bool next = !AppConfig::instance().isd2360Enabled();
+            AppConfig::instance().setIsd2360Enabled(next);
+            QMessageBox::information(
+                window(), tr("ISD2360 Tool"),
+                next ? tr("Hidden ISD2360 Voice Studio unlocked.")
+                     : tr("ISD2360 Voice Studio hidden."));
+        }
+    });
     m_subtitleLabel = new QLabel(contentWidget);
     m_subtitleLabel->setObjectName(QStringLiteral("PageSubtitle"));
     rootLayout->addWidget(m_titleLabel);
@@ -293,6 +313,50 @@ void SettingsPage::changeEvent(QEvent *event)
         retranslateUi();
     }
     QWidget::changeEvent(event);
+}
+
+void SettingsPage::hideEvent(QHideEvent *event)
+{
+    if (m_titleTapTimer)
+    {
+        m_titleTapTimer->stop();
+    }
+    m_titleTapCount = 0;
+    QWidget::hideEvent(event);
+}
+
+bool SettingsPage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_titleLabel && event)
+    {
+        const QEvent::Type t = event->type();
+        if (t == QEvent::MouseButtonPress || t == QEvent::MouseButtonDblClick)
+        {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton)
+            {
+                return true;
+            }
+        }
+        else if (t == QEvent::MouseButtonRelease)
+        {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton && m_titleLabel->rect().contains(me->pos()))
+            {
+                if (!m_titleTapTimer->isActive())
+                {
+                    m_titleTapCount = 1;
+                    m_titleTapTimer->start();
+                }
+                else
+                {
+                    ++m_titleTapCount;
+                }
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void SettingsPage::retranslateUi()

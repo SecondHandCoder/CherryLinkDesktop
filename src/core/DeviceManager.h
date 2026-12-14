@@ -16,6 +16,31 @@ class QThread;
 namespace CherryLink
 {
 
+struct IsdProgOptions
+{
+    uint32_t spiClockHz = 2250000U;
+    bool useHardwareRdy = true;
+    uint16_t byteDelayUs = 24U;
+    uint16_t addrDelayUs = 2U;
+    uint16_t rdyTimeoutMs = 100U;
+    bool checkMisoInt = true;
+    bool chipEraseBeforeWrite = true;
+    bool verifyAfterWrite = true;
+};
+
+enum class IsdControlAction : int
+{
+    PowerUp = 0,
+    PowerDown,
+    Reset,
+    Stop,
+    ReadStatus,
+    PlayVp,
+    ExeVm,
+    ReadCfgReg,
+    WriteCfgReg
+};
+
 /**
  * @brief 全局硬件互斥状态机与 USB 设备管理器（所有 libusb 操作运行于独立工作线程）
  */
@@ -62,6 +87,22 @@ public slots:
     void requestAbortFlashOperation();
     void setExternalOperationLocked(bool locked);
 
+    // ISD2360 Voice IC Programmer & Live Control operations
+    void runIsdIdentify(const CherryLink::IsdProgOptions &opts);
+    void runIsdErase(const CherryLink::IsdProgOptions &opts, bool chipErase,
+                     quint32 startAddr = 0U, quint32 endAddr = 0U);
+    void runIsdWrite(const CherryLink::IsdProgOptions &opts, quint32 addr,
+                     const QByteArray &data);
+    void runIsdRead(const CherryLink::IsdProgOptions &opts, quint32 addr, quint32 length);
+    void runIsdVerify(const CherryLink::IsdProgOptions &opts, quint32 addr,
+                      const QByteArray &expectedData);
+    void runIsdControl(const CherryLink::IsdProgOptions &opts,
+                       CherryLink::IsdControlAction action,
+                       quint16 index = 0U,
+                       quint8 regAddr = 0U,
+                       const QByteArray &payload = QByteArray());
+    void requestAbortIsdOperation();
+
 signals:
     void stateChanged(CherryLink::DeviceState state, CherryLink::PinoutMode pinMode);
     void usbDeviceInfoChanged(const CherryLink::UsbDeviceInfo &info);
@@ -86,6 +127,16 @@ signals:
     void flashOperationFinished(bool ok, const QString &message, double speedKBps,
                                 double elapsedSec);
 
+    void isdProgress(quint32 done, quint32 total, const QString &stage);
+    void isdIdentifyFinished(bool ok, const CherryLink::ProgrammerProtocol::IsdChipId &id,
+                             const QString &message);
+    void isdEraseFinished(bool ok, const QString &message);
+    void isdWriteFinished(bool ok, quint32 crc32, const QString &message);
+    void isdReadFinished(bool ok, const QByteArray &data, quint32 crc32,
+                           const QString &message);
+    void isdVerifyFinished(bool ok, quint32 hostCrc, quint32 chipCrc, const QString &message);
+    void isdControlFinished(bool ok, const QString &summary, const QByteArray &rxData);
+
 private:
     explicit DeviceManager(QObject *parent = nullptr);
     ~DeviceManager() override;
@@ -97,6 +148,11 @@ private:
     Worker *m_worker = nullptr;
     std::atomic_bool m_upgradeCancelRequested {false};
     std::atomic_bool m_flashAbortRequested {false};
+    std::atomic_bool m_isdAbortRequested {false};
 };
 
 } // namespace CherryLink
+
+Q_DECLARE_METATYPE(CherryLink::IsdProgOptions)
+Q_DECLARE_METATYPE(CherryLink::IsdControlAction)
+Q_DECLARE_METATYPE(CherryLink::ProgrammerProtocol::IsdChipId)

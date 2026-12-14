@@ -9,10 +9,10 @@ Unicode True
 !include "Sections.nsh"
 
 !ifndef APP_VERSION_TAG
-  !define APP_VERSION_TAG "v20261207"
+  !define APP_VERSION_TAG "v20261214"
 !endif
 !ifndef APP_FILE_VERSION
-  !define APP_FILE_VERSION "2026.12.07.0"
+  !define APP_FILE_VERSION "2026.12.14.0"
 !endif
 !ifndef INCLUDE_WIN7_DRIVERS
   !define INCLUDE_WIN7_DRIVERS 1

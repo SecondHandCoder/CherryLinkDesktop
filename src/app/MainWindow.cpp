@@ -8,6 +8,7 @@
 #include "core/DeviceManager.h"
 #include "modules/dap/DapPage.h"
 #include "modules/flash/FlashPage.h"
+#include "modules/isd2360/Isd2360Page.h"
 #include "modules/serial/SerialPanel.h"
 #include "modules/settings/SettingsPage.h"
 #include "modules/upgrade/UpgradePage.h"
@@ -71,6 +72,10 @@ MainWindow::MainWindow(QWidget *parent)
             &AppConfig::serialFloatingChanged,
             this,
             &MainWindow::applySerialFloating);
+    connect(&AppConfig::instance(),
+            &AppConfig::isd2360EnabledChanged,
+            this,
+            [this](bool visible) { applyIsd2360Visible(visible, true); });
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this](ThemeMode mode) {
         refreshNavIcons();
         if (m_serialPopoutWindow)
@@ -91,6 +96,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     applySerialFloating(AppConfig::instance().serialFloating());
+    applyIsd2360Visible(AppConfig::instance().isd2360Enabled());
     retranslateUi();
     refreshNavIcons();
     m_titleBar->setDeviceState(DeviceState::Disconnected, PinoutMode::Idle);
@@ -263,6 +269,8 @@ void MainWindow::setupContentLayout()
 
     m_navDapBtn = makeNavBtn(NavDap);
     m_navFlashBtn = makeNavBtn(NavFlash);
+    m_navIsdBtn = makeNavBtn(NavIsd2360);
+    m_navIsdBtn->setVisible(AppConfig::instance().isd2360Enabled());
     m_navSerialBtn = makeNavBtn(NavSerial);
     m_navUpgradeBtn = makeNavBtn(NavUpgrade);
     m_navSettingsBtn = makeNavBtn(NavSettings);
@@ -327,12 +335,14 @@ void MainWindow::setupContentLayout()
 
     m_upgradePage = new UpgradePage(m_pageStack);
     m_settingsPage = new SettingsPage(m_pageStack);
+    m_isdPage = new Isd2360Page(m_pageStack);
 
     m_pageStack->addWidget(m_dapPage);
     m_pageStack->addWidget(m_flashPage);
     m_pageStack->addWidget(m_serialPageContainer);
     m_pageStack->addWidget(m_upgradePage);
     m_pageStack->addWidget(m_settingsPage);
+    m_pageStack->addWidget(m_isdPage);
 
     bodyLayout->addWidget(m_pageStack, 1);
     rootLayout->addWidget(bodyContainer, 1);
@@ -364,9 +374,33 @@ void MainWindow::setModeSwitchLocked(bool locked)
     m_navFlashBtn->setEnabled(!locked);
     // Keep Serial Console accessible during flashing / programming
     m_navUpgradeBtn->setEnabled(!locked);
+    if (m_navIsdBtn)
+    {
+        m_navIsdBtn->setEnabled(!locked);
+    }
     m_dapPage->setLocked(locked);
     m_flashPage->setLocked(locked);
     m_lockNoticeLabel->setVisible(locked);
+}
+
+void MainWindow::applyIsd2360Visible(bool visible, bool switchToPage)
+{
+    if (m_navIsdBtn)
+    {
+        m_navIsdBtn->setVisible(visible);
+    }
+    if (!visible && m_pageStack && m_pageStack->currentIndex() == NavIsd2360)
+    {
+        m_navFlashBtn->setChecked(true);
+        m_pageStack->setCurrentIndex(NavFlash);
+        refreshNavIcons();
+    }
+    else if (switchToPage && visible && m_navIsdBtn && m_navIsdBtn->isEnabled() && m_pageStack)
+    {
+        m_navIsdBtn->setChecked(true);
+        m_pageStack->setCurrentIndex(NavIsd2360);
+        refreshNavIcons();
+    }
 }
 
 void MainWindow::ensurePopoutWindow()
@@ -528,6 +562,10 @@ void MainWindow::retranslateUi()
     m_navSerialBtn->setText(tr("Serial Console"));
     m_navUpgradeBtn->setText(tr("Firmware Upgrade"));
     m_navSettingsBtn->setText(tr("Settings"));
+    if (m_navIsdBtn)
+    {
+        m_navIsdBtn->setText(tr("ISD2360"));
+    }
     m_lockNoticeLabel->setText(tr("Hardware Locked"));
 
     m_detachedTitleLabel->setText(tr("Serial Console is Open in a Separate Window"));
@@ -559,6 +597,10 @@ void MainWindow::refreshNavIcons()
     updateBtnIcon(m_navSerialBtn, QStringLiteral(":/icons/terminal.svg"), NavSerial);
     updateBtnIcon(m_navUpgradeBtn, QStringLiteral(":/icons/nav-upgrade.svg"), NavUpgrade);
     updateBtnIcon(m_navSettingsBtn, QStringLiteral(":/icons/nav-settings.svg"), NavSettings);
+    if (m_navIsdBtn)
+    {
+        updateBtnIcon(m_navIsdBtn, QStringLiteral(":/icons/nav-isd.svg"), NavIsd2360);
+    }
 }
 
 } // namespace CherryLink

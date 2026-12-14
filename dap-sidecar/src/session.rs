@@ -9,8 +9,7 @@ use object::read::elf::{ElfFile, ProgramHeader};
 use object::Endianness;
 use probe_rs::config::{families, get_target_by_name, MemoryRegion, TargetSelector};
 use probe_rs::flashing::{
-    build_loader, erase_all, erase_sectors, BinOptions, DownloadOptions, FlashProgress, Format,
-    ProgressEvent,
+    erase_all, erase_sectors, DownloadOptions, FlashProgress, ProgressEvent,
 };
 use probe_rs::probe::{list::Lister, WireProtocol};
 use probe_rs::{MemoryInterface, Permissions, Session};
@@ -357,36 +356,46 @@ impl DapSessionState {
             .unwrap_or(false);
 
         let sess = self.require_session()?;
-        if is_srec_file(path) {
-            let (_fmt, segs) = load_firmware_segments(path, base_addr.unwrap_or(0x0800_0000))?;
-            let mut loader = sess.target().flash_loader();
-            for (addr, data) in &segs {
-                loader
-                    .add_data(*addr, data)
-                    .map_err(|e| anyhow!("Failed to stage SREC segment @ 0x{addr:08X}: {e}"))?;
+        let nvm_ranges = collect_target_nvm_ranges(sess);
+        let nvm_count = nvm_ranges.len();
+        let ram_ranges = collect_target_ram_ranges(sess);
+        let writable_ranges: Vec<(u64, u64)> = {
+            let mut combined = nvm_ranges.clone();
+            combined.extend(ram_ranges);
+            combined.sort_by_key(|&(s, _)| s);
+            combined
+        };
+
+        let (fmt, segs) = load_firmware_segments(path, base_addr.unwrap_or(0x0800_0000))?;
+        let mut loader = sess.target().flash_loader();
+        for (addr, data) in &segs {
+            let chunks = split_segment_by_nvm_regions(&writable_ranges, *addr, data).map_err(|e| {
+                anyhow!("Failed to stage {fmt} segment @ 0x{addr:08X}..0x{:08X}: {e}", addr.saturating_add(data.len() as u64))
+            })?;
+            for (chunk_addr, chunk_data) in chunks {
+                loader.add_data(chunk_addr, chunk_data).map_err(|e| {
+                    anyhow!("Failed to stage {fmt} chunk @ 0x{chunk_addr:08X}: {e}")
+                })?;
             }
-            let mut opts = DownloadOptions::default();
-            opts.verify = verify;
-            opts.do_chip_erase = chip_erase;
-            opts.progress = Some(make_progress(req_id, "program", writer));
-
-            loader
-                .commit(sess, opts)
-                .map_err(|e| anyhow!("Flash programming failed: {e}"))?;
-        } else {
-            let format = detect_format(path, base_addr);
-            let loader = build_loader(sess, path, format, None)
-                .map_err(|e| anyhow!("Failed to load firmware image: {e}"))?;
-
-            let mut opts = DownloadOptions::default();
-            opts.verify = verify;
-            opts.do_chip_erase = chip_erase;
-            opts.progress = Some(make_progress(req_id, "program", writer));
-
-            loader
-                .commit(sess, opts)
-                .map_err(|e| anyhow!("Flash programming failed: {e}"))?;
         }
+
+        // probe-rs 0.27 clears do_chip_erase after the first Flasher::run_erase_all,
+        // which would skip erasing secondary Flash banks (e.g. DFlash) on multi-Flash MCUs.
+        let mut opts = DownloadOptions::default();
+        if chip_erase && nvm_count > 1 {
+            writer.send_progress(req_id, "erase", 0, 0, 100, "Erasing all Flash banks...");
+            erase_all(sess, make_progress(req_id, "erase", writer))
+                .map_err(|e| anyhow!("Full chip erase failed: {e}"))?;
+            opts.do_chip_erase = false;
+        } else {
+            opts.do_chip_erase = chip_erase;
+        }
+        opts.verify = verify;
+        opts.progress = Some(make_progress(req_id, "program", writer));
+
+        loader
+            .commit(sess, opts)
+            .map_err(|e| anyhow!("Flash programming failed: {e}"))?;
 
         if reset_after {
             let mut core = sess.core(0)?;
@@ -446,22 +455,25 @@ impl DapSessionState {
         let sess = self.require_session()?;
         let primary_addr = segs.first().map(|(a, _)| *a).unwrap_or(base_addr);
 
-        let mut nvm_region: Option<(u64, u64)> = None;
-        for mem in &sess.target().memory_map {
-            if let MemoryRegion::Nvm(nvm) = mem {
-                let len = nvm.range.end.saturating_sub(nvm.range.start);
-                if len == 0 {
-                    continue;
-                }
-                if primary_addr >= nvm.range.start && primary_addr < nvm.range.end {
-                    nvm_region = Some((nvm.range.start, len));
+        let nvm_ranges = collect_target_nvm_ranges(sess);
+        let nvm_region: Option<(u64, u64)> = if !nvm_ranges.is_empty() {
+            let start_idx = nvm_ranges
+                .iter()
+                .position(|&(s, e)| primary_addr >= s && primary_addr < e)
+                .unwrap_or(0);
+            let region_start = nvm_ranges[start_idx].0;
+            let mut region_end = nvm_ranges[start_idx].1;
+            for &(s, e) in &nvm_ranges[start_idx + 1..] {
+                if s <= region_end && e.saturating_sub(region_start) <= 16 * 1024 * 1024 {
+                    region_end = region_end.max(e);
+                } else {
                     break;
                 }
-                if nvm_region.is_none() {
-                    nvm_region = Some((nvm.range.start, len));
-                }
             }
-        }
+            Some((region_start, region_end.saturating_sub(region_start)))
+        } else {
+            None
+        };
 
         let (read_start, read_len) = match nvm_region {
             Some((start, len)) if len <= 16 * 1024 * 1024 => (start, len as usize),
@@ -597,6 +609,95 @@ impl DapSessionState {
     }
 }
 
+fn collect_target_nvm_ranges(sess: &Session) -> Vec<(u64, u64)> {
+    let mut non_alias: Vec<(u64, u64)> = Vec::new();
+    let mut all_nvm: Vec<(u64, u64)> = Vec::new();
+    for mem in &sess.target().memory_map {
+        if let MemoryRegion::Nvm(nvm) = mem {
+            if nvm.range.end > nvm.range.start {
+                let r = (nvm.range.start, nvm.range.end);
+                all_nvm.push(r);
+                if !nvm.is_alias {
+                    non_alias.push(r);
+                }
+            }
+        }
+    }
+    let mut out = if non_alias.is_empty() {
+        all_nvm
+    } else {
+        non_alias
+    };
+    out.sort_by_key(|&(s, _)| s);
+    out.dedup();
+    out
+}
+
+fn collect_target_ram_ranges(sess: &Session) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for mem in &sess.target().memory_map {
+        if let MemoryRegion::Ram(ram) = mem {
+            if ram.range.end > ram.range.start {
+                out.push((ram.range.start, ram.range.end));
+            }
+        }
+    }
+    out.sort_by_key(|&(s, _)| s);
+    out.dedup();
+    out
+}
+
+pub(crate) fn split_segment_by_nvm_regions<'a>(
+    nvm_ranges: &[(u64, u64)],
+    addr: u64,
+    data: &'a [u8],
+) -> Result<Vec<(u64, &'a [u8])>> {
+    if data.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut sorted: Vec<(u64, u64)> = nvm_ranges
+        .iter()
+        .copied()
+        .filter(|&(s, e)| e > s)
+        .collect();
+    sorted.sort_by_key(|&(s, _)| s);
+
+    let end = addr
+        .checked_add(data.len() as u64)
+        .ok_or_else(|| anyhow!("Segment address overflow at 0x{addr:08X}"))?;
+    let mut cur = addr;
+    let mut chunks: Vec<(u64, &'a [u8])> = Vec::new();
+
+    while cur < end {
+        if let Some(&(_, re)) = sorted.iter().find(|&&(rs, re)| cur >= rs && cur < re) {
+            let chunk_end = end.min(re);
+            let off0 = (cur - addr) as usize;
+            let off1 = (chunk_end - addr) as usize;
+            chunks.push((cur, &data[off0..off1]));
+            cur = chunk_end;
+        } else {
+            let next_start = sorted
+                .iter()
+                .filter_map(|&(rs, _)| if rs > cur { Some(rs) } else { None })
+                .min();
+            let miss_end = next_start.map(|s| end.min(s)).unwrap_or(end);
+            let covered_str = if sorted.is_empty() {
+                "<none>".to_string()
+            } else {
+                sorted
+                    .iter()
+                    .map(|&(s, e)| format!("0x{s:08X}..0x{e:08X}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            return Err(anyhow!(
+                "No Flash/NVM memory region covers 0x{cur:08X}..0x{miss_end:08X} (target regions: {covered_str}). If using a multi-Flash MCU (e.g. Main + DFlash), re-import its Keil .pack / J-Flash pack to register all Flash banks."
+            ));
+        }
+    }
+    Ok(chunks)
+}
+
 fn strip_utf8_bom(raw: &[u8]) -> &[u8] {
     raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw)
 }
@@ -654,50 +755,6 @@ fn looks_like_srec(raw: &[u8]) -> bool {
         sum = sum.wrapping_add(b);
     }
     sum == 0xFF
-}
-
-fn is_srec_file(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if is_srec_extension(&ext) {
-        return true;
-    }
-    if is_hex_extension(&ext) || is_elf_extension(&ext) {
-        return false;
-    }
-    fs::read(path)
-        .map(|raw| looks_like_srec(&raw))
-        .unwrap_or(false)
-}
-
-fn detect_format(path: &Path, base_addr: Option<u64>) -> Format {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if is_hex_extension(&ext) {
-        return Format::Hex;
-    }
-    if is_elf_extension(&ext) {
-        return Format::Elf;
-    }
-    if let Ok(raw) = fs::read(path) {
-        let stripped = strip_utf8_bom(&raw);
-        if raw.len() >= 4 && &raw[0..4] == b"\x7fELF" {
-            return Format::Elf;
-        }
-        if stripped.iter().find(|&&b| !b.is_ascii_whitespace()) == Some(&b':') {
-            return Format::Hex;
-        }
-    }
-    Format::Bin(BinOptions {
-        base_address: base_addr,
-        skip: 0,
-    })
 }
 
 fn parse_hex_bytes(hex: &str, line_no: usize) -> Result<Vec<u8>> {
@@ -1007,30 +1064,46 @@ fn compute_sector_indices(sess: &Session, address: u64, length: u64) -> Result<V
 
 fn make_progress(req_id: u64, stage: &'static str, writer: &StdoutWriter) -> FlashProgress {
     let w = writer.clone();
-    let total_bytes = Arc::new(Mutex::new(0u64));
-    let done_bytes = Arc::new(Mutex::new(0u64));
+    let total_prog_bytes = Arc::new(Mutex::new(0u64));
+    let done_prog_bytes = Arc::new(Mutex::new(0u64));
+    let total_erase_bytes = Arc::new(Mutex::new(0u64));
+    let done_erase_bytes = Arc::new(Mutex::new(0u64));
 
     FlashProgress::new(move |event| match event {
         ProgressEvent::Initialized { phases, .. } => {
-            let sum: u64 = phases
+            let prog_sum: u64 = phases
                 .iter()
                 .flat_map(|ph| ph.pages().iter())
                 .map(|p| p.size() as u64)
                 .sum();
-            if let Ok(mut t) = total_bytes.lock() {
-                *t = sum.max(1);
+            let erase_sum: u64 = phases
+                .iter()
+                .flat_map(|ph| ph.sectors().iter())
+                .map(|s| s.size())
+                .sum();
+            if let Ok(mut t) = total_prog_bytes.lock() {
+                *t = prog_sum.max(1);
             }
-            w.send_progress(req_id, stage, 0, 0, sum, "Initialized flash layout");
-        }
-        ProgressEvent::StartedProgramming { .. } => {
-            if let Ok(mut d) = done_bytes.lock() {
+            if let Ok(mut d) = done_prog_bytes.lock() {
                 *d = 0;
             }
+            if let Ok(mut t) = total_erase_bytes.lock() {
+                *t = erase_sum.max(1);
+            }
+            if let Ok(mut d) = done_erase_bytes.lock() {
+                *d = 0;
+            }
+            let init_total = if stage == "erase" && erase_sum > 0 {
+                erase_sum
+            } else {
+                prog_sum
+            };
+            w.send_progress(req_id, stage, 0, 0, init_total, "Initialized flash layout");
         }
         ProgressEvent::PageProgrammed { size, .. } => {
-            let total = total_bytes.lock().map(|g| *g).unwrap_or(1);
+            let total = total_prog_bytes.lock().map(|g| *g).unwrap_or(1);
             let done = {
-                let mut d = done_bytes.lock().unwrap();
+                let mut d = done_prog_bytes.lock().unwrap();
                 *d += size as u64;
                 *d
             };
@@ -1038,9 +1111,9 @@ fn make_progress(req_id: u64, stage: &'static str, writer: &StdoutWriter) -> Fla
             w.send_progress(req_id, "program", pct, done, total, "Programming Flash...");
         }
         ProgressEvent::SectorErased { size, .. } => {
-            let total = total_bytes.lock().map(|g| *g).unwrap_or(1);
+            let total = total_erase_bytes.lock().map(|g| *g).unwrap_or(1);
             let done = {
-                let mut d = done_bytes.lock().unwrap();
+                let mut d = done_erase_bytes.lock().unwrap();
                 *d += size as u64;
                 *d
             };
@@ -1048,7 +1121,7 @@ fn make_progress(req_id: u64, stage: &'static str, writer: &StdoutWriter) -> Fla
             w.send_progress(req_id, "erase", pct, done, total, "Erasing sectors...");
         }
         ProgressEvent::FinishedProgramming => {
-            let total = total_bytes.lock().map(|g| *g).unwrap_or(100);
+            let total = total_prog_bytes.lock().map(|g| *g).unwrap_or(100);
             w.send_progress(req_id, "program", 100, total, total, "Programming finished");
         }
         _ => {}

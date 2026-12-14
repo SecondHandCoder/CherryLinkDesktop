@@ -240,28 +240,69 @@ fn sanitize_name(raw: &str) -> String {
         .collect()
 }
 
-/// Build a probe-rs compatible YAML target family string from parsed FLM and memory bounds.
-pub fn build_probe_rs_family_yaml(
+/// Build a probe-rs compatible YAML target family string supporting multiple Flash banks/algorithms.
+pub fn build_probe_rs_family_yaml_multi(
     family_name: &str,
     _vendor: &str,
     chip_name: &str,
-    flm: &ParsedFlm,
+    flms: &[(ParsedFlm, bool)],
     ram_start: u64,
     ram_size: u64,
     core_type: &str,
 ) -> String {
-    let algo_name = sanitize_name(if flm.dev_name.is_empty() {
-        chip_name
-    } else {
-        &flm.dev_name
-    })
-    .to_lowercase();
-
     let resolved_core = if core_type.trim().is_empty() {
         "armv7m"
     } else {
         core_type.trim()
     };
+    let effective_ram_size = if ram_size == 0 { 0x8000 } else { ram_size };
+
+    let mut used_names = std::collections::HashSet::new();
+    let mut unique_names = Vec::with_capacity(flms.len());
+    for (flm, _) in flms {
+        let base_raw = sanitize_name(if flm.dev_name.is_empty() {
+            chip_name
+        } else {
+            &flm.dev_name
+        })
+        .to_lowercase();
+        let base = if base_raw.is_empty() {
+            "flash".to_string()
+        } else {
+            base_raw
+        };
+        let mut cand = base.clone();
+        let mut suffix = 2usize;
+        while !used_names.insert(cand.clone()) {
+            cand = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        unique_names.push(cand);
+    }
+
+    // Prioritize want_default == true entries; only one default algorithm/Nvm region may cover any address span.
+    let mut order: Vec<usize> = (0..flms.len()).collect();
+    order.sort_by_key(|&i| if flms[i].1 { 0usize } else { 1usize });
+
+    let mut nvm_ranges: Vec<(u64, u64)> = Vec::new();
+    let mut final_defaults = vec![false; flms.len()];
+    for idx in order {
+        let (flm, _) = &flms[idx];
+        let start = flm.dev_addr as u64;
+        let size = flm.dev_size as u64;
+        if size == 0 {
+            continue;
+        }
+        let end = start.saturating_add(size);
+        let overlaps = nvm_ranges
+            .iter()
+            .any(|&(rs, re)| start < re && rs < end);
+        if !overlaps {
+            nvm_ranges.push((start, end));
+            final_defaults[idx] = true;
+        }
+    }
+    nvm_ranges.sort_by_key(|&(start, _)| start);
 
     let mut out = String::new();
     out.push_str(&format!("name: \"{}\"\n", family_name.replace('"', "")));
@@ -273,74 +314,132 @@ pub fn build_probe_rs_family_yaml(
     out.push_str("        core_access_options: !Arm\n");
     out.push_str("          ap: !v1 0\n");
     out.push_str("    memory_map:\n");
-    out.push_str("      - !Nvm\n");
-    out.push_str(&format!(
-        "        range:\n          start: {:#x}\n          end: {:#x}\n",
-        flm.dev_addr as u64,
-        flm.dev_addr as u64 + flm.dev_size as u64
-    ));
-    out.push_str("        cores:\n          - main\n");
+    for &(start, end) in &nvm_ranges {
+        out.push_str("      - !Nvm\n");
+        out.push_str(&format!(
+            "        range:\n          start: {:#x}\n          end: {:#x}\n",
+            start, end
+        ));
+        out.push_str("        cores:\n          - main\n");
+    }
     out.push_str("      - !Ram\n");
     out.push_str(&format!(
         "        range:\n          start: {:#x}\n          end: {:#x}\n",
         ram_start,
-        ram_start + ram_size
+        ram_start + effective_ram_size
     ));
     out.push_str("        cores:\n          - main\n");
     out.push_str("    flash_algorithms:\n");
-    out.push_str(&format!("      - {}\n", algo_name));
+    for algo_name in &unique_names {
+        out.push_str(&format!("      - {}\n", algo_name));
+    }
     out.push_str("flash_algorithms:\n");
-    out.push_str(&format!("  - name: {}\n", algo_name));
-    out.push_str(&format!(
-        "    description: \"{}\"\n",
-        flm.dev_name.replace('"', "")
-    ));
-    out.push_str("    default: true\n");
-    out.push_str(&format!(
-        "    instructions: {}\n",
-        B64.encode(&flm.instructions)
-    ));
-    if let Some(v) = flm.pc_init {
-        out.push_str(&format!("    pc_init: {:#x}\n", v));
-    }
-    if let Some(v) = flm.pc_uninit {
-        out.push_str(&format!("    pc_uninit: {:#x}\n", v));
-    }
-    if let Some(v) = flm.pc_erase_all {
-        out.push_str(&format!("    pc_erase_all: {:#x}\n", v));
-    }
-    out.push_str(&format!("    pc_erase_sector: {:#x}\n", flm.pc_erase_sector));
-    out.push_str(&format!("    pc_program_page: {:#x}\n", flm.pc_program_page));
-    if let Some(v) = flm.pc_verify {
-        out.push_str(&format!("    pc_verify: {:#x}\n", v));
-    }
-    out.push_str(&format!(
-        "    data_section_offset: {:#x}\n",
-        flm.data_section_offset
-    ));
-    out.push_str("    cores:\n      - main\n");
-    out.push_str("    flash_properties:\n");
-    out.push_str(&format!(
-        "      address_range:\n        start: {:#x}\n        end: {:#x}\n",
-        flm.dev_addr as u64,
-        flm.dev_addr as u64 + flm.dev_size as u64
-    ));
-    out.push_str(&format!("      page_size: {:#x}\n", flm.page_size));
-    out.push_str(&format!("      erased_byte_value: {:#x}\n", flm.val_empty));
-    out.push_str(&format!(
-        "      program_page_timeout: {}\n",
-        flm.to_prog_ms
-    ));
-    out.push_str(&format!(
-        "      erase_sector_timeout: {}\n",
-        flm.to_erase_ms
-    ));
-    out.push_str("      sectors:\n");
-    for sec in &flm.sectors {
-        out.push_str(&format!("        - size: {:#x}\n", sec.size));
-        out.push_str(&format!("          address: {:#x}\n", sec.addr));
+    for ((flm, _), (algo_name, &is_default)) in flms
+        .iter()
+        .zip(unique_names.iter().zip(final_defaults.iter()))
+    {
+        out.push_str(&format!("  - name: {}\n", algo_name));
+        out.push_str(&format!(
+            "    description: \"{}\"\n",
+            flm.dev_name.replace('"', "")
+        ));
+        out.push_str(&format!(
+            "    default: {}\n",
+            if is_default { "true" } else { "false" }
+        ));
+        out.push_str(&format!(
+            "    instructions: {}\n",
+            B64.encode(&flm.instructions)
+        ));
+        if let Some(v) = flm.pc_init {
+            out.push_str(&format!("    pc_init: {:#x}\n", v));
+        }
+        if let Some(v) = flm.pc_uninit {
+            out.push_str(&format!("    pc_uninit: {:#x}\n", v));
+        }
+        if let Some(v) = flm.pc_erase_all {
+            out.push_str(&format!("    pc_erase_all: {:#x}\n", v));
+        }
+        out.push_str(&format!("    pc_erase_sector: {:#x}\n", flm.pc_erase_sector));
+        out.push_str(&format!("    pc_program_page: {:#x}\n", flm.pc_program_page));
+        if let Some(v) = flm.pc_verify {
+            out.push_str(&format!("    pc_verify: {:#x}\n", v));
+        }
+        out.push_str(&format!(
+            "    data_section_offset: {:#x}\n",
+            flm.data_section_offset
+        ));
+        out.push_str("    cores:\n      - main\n");
+        out.push_str("    flash_properties:\n");
+        out.push_str(&format!(
+            "      address_range:\n        start: {:#x}\n        end: {:#x}\n",
+            flm.dev_addr as u64,
+            flm.dev_addr as u64 + flm.dev_size as u64
+        ));
+        out.push_str(&format!("      page_size: {:#x}\n", flm.page_size));
+        out.push_str(&format!("      erased_byte_value: {:#x}\n", flm.val_empty));
+        out.push_str(&format!(
+            "      program_page_timeout: {}\n",
+            flm.to_prog_ms
+        ));
+        out.push_str(&format!(
+            "      erase_sector_timeout: {}\n",
+            flm.to_erase_ms
+        ));
+        out.push_str("      sectors:\n");
+        for sec in &flm.sectors {
+            out.push_str(&format!("        - size: {:#x}\n", sec.size));
+            out.push_str(&format!("          address: {:#x}\n", sec.addr));
+        }
     }
     out
+}
+
+/// Build a probe-rs compatible YAML target family string from parsed FLM and memory bounds.
+pub fn build_probe_rs_family_yaml(
+    family_name: &str,
+    vendor: &str,
+    chip_name: &str,
+    flm: &ParsedFlm,
+    ram_start: u64,
+    ram_size: u64,
+    core_type: &str,
+) -> String {
+    build_probe_rs_family_yaml_multi(
+        family_name,
+        vendor,
+        chip_name,
+        &[(flm.clone(), true)],
+        ram_start,
+        ram_size,
+        core_type,
+    )
+}
+
+fn summarize_nvm_bounds(flms: &[(ParsedFlm, bool)]) -> (u64, u64) {
+    let mut order: Vec<usize> = (0..flms.len()).collect();
+    order.sort_by_key(|&i| if flms[i].1 { 0usize } else { 1usize });
+
+    let mut nvm_ranges: Vec<(u64, u64)> = Vec::new();
+    for idx in order {
+        let (flm, _) = &flms[idx];
+        let start = flm.dev_addr as u64;
+        let size = flm.dev_size as u64;
+        if size == 0 {
+            continue;
+        }
+        let end = start.saturating_add(size);
+        let overlaps = nvm_ranges
+            .iter()
+            .any(|&(rs, re)| start < re && rs < end);
+        if !overlaps {
+            nvm_ranges.push((start, end));
+        }
+    }
+    nvm_ranges.sort_by_key(|&(start, _)| start);
+    let flash_start = nvm_ranges.first().map(|&(s, _)| s).unwrap_or(0);
+    let flash_size: u64 = nvm_ranges.iter().map(|&(s, e)| e - s).sum();
+    (flash_start, flash_size)
 }
 
 fn targets_dir(storage_dir: &Path) -> PathBuf {
@@ -409,13 +508,22 @@ fn persist_yaml_record(
     Ok(stored)
 }
 
-#[derive(Debug, Default)]
-struct PdscDevice {
-    name: String,
-    vendor: String,
-    ram_start: u64,
-    ram_size: u64,
-    algo_paths: Vec<String>,
+#[derive(Debug, Clone)]
+pub struct PdscAlgorithm {
+    pub path: String,
+    pub start: Option<u64>,
+    pub size: Option<u64>,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PdscDevice {
+    pub name: String,
+    pub vendor: String,
+    pub ram_start: u64,
+    pub ram_size: u64,
+    pub core_type: String,
+    pub algos: Vec<PdscAlgorithm>,
 }
 
 fn parse_u64_radix(s: &str) -> Option<u64> {
@@ -430,18 +538,143 @@ fn parse_u64_radix(s: &str) -> Option<u64> {
     }
 }
 
-fn parse_pdsc_devices(xml: &str) -> Vec<PdscDevice> {
+fn parse_pdsc_algorithm(e: &quick_xml::events::BytesStart) -> Option<PdscAlgorithm> {
+    let mut path = String::new();
+    let mut start = None;
+    let mut size = None;
+    let mut is_default = true;
+    for attr in e.attributes().flatten() {
+        let key = attr.key.as_ref();
+        let val = String::from_utf8_lossy(&attr.value).trim().to_string();
+        match key {
+            b"name" => path = val.replace('\\', "/"),
+            b"start" => start = parse_u64_radix(&val),
+            b"size" => size = parse_u64_radix(&val),
+            b"default" => {
+                is_default = !(val == "0" || val.eq_ignore_ascii_case("false"));
+            }
+            _ => {}
+        }
+    }
+    if path.is_empty() {
+        None
+    } else {
+        Some(PdscAlgorithm {
+            path,
+            start,
+            size,
+            is_default,
+        })
+    }
+}
+
+fn push_pdsc_algo(list: &mut Vec<PdscAlgorithm>, algo: PdscAlgorithm) {
+    let key = algo.path.to_ascii_lowercase();
+    if let Some(pos) = list.iter().position(|a| a.path.to_ascii_lowercase() == key) {
+        list[pos] = algo;
+    } else {
+        list.push(algo);
+    }
+}
+
+pub fn parse_pdsc_devices(xml: &str) -> Vec<PdscDevice> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
 
     let mut vendor = String::from("Keil Pack");
     let mut family_name = String::new();
-    let mut family_ram = (0x2000_0000u64, 0x8000u64);
-    let mut family_algos: Vec<String> = Vec::new();
-    let mut cur_device: Option<PdscDevice> = None;
+    let mut sub_family_name = String::new();
+    let mut in_sub_family = false;
+
+    let mut family_ram: Option<(u64, u64)> = None;
+    let mut sub_ram: Option<(u64, u64)> = None;
+    let mut dev_ram: Option<(u64, u64)> = None;
+
+    let mut family_core: Option<String> = None;
+    let mut sub_core: Option<String> = None;
+    let mut dev_core: Option<String> = None;
+
+    let mut family_algos: Vec<PdscAlgorithm> = Vec::new();
+    let mut sub_algos: Vec<PdscAlgorithm> = Vec::new();
+    let mut dev_algos: Vec<PdscAlgorithm> = Vec::new();
+
+    let mut cur_device_name: Option<String> = None;
     let mut devices = Vec::new();
     let mut buf = Vec::new();
     let mut in_vendor = false;
+
+    let handle_memory = |e: &quick_xml::events::BytesStart,
+                         cur_dev: &Option<String>,
+                         in_sub: bool,
+                         fam_r: &mut Option<(u64, u64)>,
+                         sub_r: &mut Option<(u64, u64)>,
+                         dev_r: &mut Option<(u64, u64)>| {
+        let mut id = String::new();
+        let mut start = 0u64;
+        let mut size = 0u64;
+        for attr in e.attributes().flatten() {
+            match attr.key.as_ref() {
+                b"id" | b"name" => {
+                    id = String::from_utf8_lossy(&attr.value).to_string();
+                }
+                b"start" => start = parse_u64_radix(&String::from_utf8_lossy(&attr.value)).unwrap_or(0),
+                b"size" => size = parse_u64_radix(&String::from_utf8_lossy(&attr.value)).unwrap_or(0),
+                _ => {}
+            }
+        }
+        if id.to_ascii_uppercase().contains("IRAM") && size > 0 {
+            let slot = if cur_dev.is_some() {
+                dev_r
+            } else if in_sub {
+                sub_r
+            } else {
+                fam_r
+            };
+            if slot.map(|(_, s)| size > s).unwrap_or(true) {
+                *slot = Some((start, size));
+            }
+        }
+    };
+
+    let handle_processor = |e: &quick_xml::events::BytesStart,
+                            cur_dev: &Option<String>,
+                            in_sub: bool,
+                            fam_c: &mut Option<String>,
+                            sub_c: &mut Option<String>,
+                            dev_c: &mut Option<String>| {
+        for attr in e.attributes().flatten() {
+            if attr.key.as_ref() == b"Dcore" {
+                let raw = String::from_utf8_lossy(&attr.value).trim().to_string();
+                if !raw.is_empty() {
+                    let mapped = map_jlink_core_to_probe_rs(&raw).to_string();
+                    if cur_dev.is_some() {
+                        *dev_c = Some(mapped);
+                    } else if in_sub {
+                        *sub_c = Some(mapped);
+                    } else {
+                        *fam_c = Some(mapped);
+                    }
+                }
+            }
+        }
+    };
+
+    let handle_algorithm = |e: &quick_xml::events::BytesStart,
+                            cur_dev: &Option<String>,
+                            in_sub: bool,
+                            fam_a: &mut Vec<PdscAlgorithm>,
+                            sub_a: &mut Vec<PdscAlgorithm>,
+                            dev_a: &mut Vec<PdscAlgorithm>| {
+        if let Some(algo) = parse_pdsc_algorithm(e) {
+            if cur_dev.is_some() {
+                push_pdsc_algo(dev_a, algo);
+            } else if in_sub {
+                push_pdsc_algo(sub_a, algo);
+            } else {
+                push_pdsc_algo(fam_a, algo);
+            }
+        }
+    };
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -459,99 +692,124 @@ fn parse_pdsc_devices(xml: &str) -> Vec<PdscDevice> {
                             }
                         }
                     }
+                    "subFamily" => {
+                        in_sub_family = true;
+                        sub_ram = None;
+                        sub_core = None;
+                        sub_algos.clear();
+                        sub_family_name.clear();
+                        for attr in e.attributes().flatten() {
+                            if attr.key.as_ref() == b"DsubFamily" {
+                                sub_family_name = String::from_utf8_lossy(&attr.value).to_string();
+                            }
+                        }
+                    }
                     "device" => {
-                        let mut dev_name = family_name.clone();
+                        let mut dev_name = if !sub_family_name.is_empty() {
+                            sub_family_name.clone()
+                        } else {
+                            family_name.clone()
+                        };
                         for attr in e.attributes().flatten() {
                             if attr.key.as_ref() == b"Dname" {
                                 dev_name = String::from_utf8_lossy(&attr.value).to_string();
                             }
                         }
-                        cur_device = Some(PdscDevice {
-                            name: dev_name,
-                            vendor: vendor.clone(),
-                            ram_start: family_ram.0,
-                            ram_size: family_ram.1,
-                            algo_paths: family_algos.clone(),
-                        });
+                        cur_device_name = Some(dev_name);
+                        dev_ram = None;
+                        dev_core = None;
+                        dev_algos.clear();
                     }
-                    "memory" => {
-                        let mut id = String::new();
-                        let mut start = 0u64;
-                        let mut size = 0u64;
-                        for attr in e.attributes().flatten() {
-                            match attr.key.as_ref() {
-                                b"id" | b"name" => {
-                                    id = String::from_utf8_lossy(&attr.value).to_string();
-                                }
-                                b"start" => start = parse_u64_radix(&String::from_utf8_lossy(&attr.value)).unwrap_or(0),
-                                b"size" => size = parse_u64_radix(&String::from_utf8_lossy(&attr.value)).unwrap_or(0),
-                                _ => {}
-                            }
-                        }
-                        if id.to_ascii_uppercase().contains("IRAM") && size > 0 {
-                            if let Some(d) = &mut cur_device {
-                                d.ram_start = start;
-                                d.ram_size = size;
-                            } else {
-                                family_ram = (start, size);
-                            }
-                        }
-                    }
-                    "algorithm" => {
-                        for attr in e.attributes().flatten() {
-                            if attr.key.as_ref() == b"name" {
-                                let algo = String::from_utf8_lossy(&attr.value)
-                                    .replace('\\', "/");
-                                if let Some(d) = &mut cur_device {
-                                    d.algo_paths.push(algo);
-                                } else {
-                                    family_algos.push(algo);
-                                }
-                            }
-                        }
-                    }
+                    "memory" => handle_memory(
+                        &e,
+                        &cur_device_name,
+                        in_sub_family,
+                        &mut family_ram,
+                        &mut sub_ram,
+                        &mut dev_ram,
+                    ),
+                    "processor" => handle_processor(
+                        &e,
+                        &cur_device_name,
+                        in_sub_family,
+                        &mut family_core,
+                        &mut sub_core,
+                        &mut dev_core,
+                    ),
+                    "algorithm" => handle_algorithm(
+                        &e,
+                        &cur_device_name,
+                        in_sub_family,
+                        &mut family_algos,
+                        &mut sub_algos,
+                        &mut dev_algos,
+                    ),
                     _ => {}
                 }
             }
             Ok(Event::Empty(e)) => {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
                 match tag.as_str() {
-                    "memory" => {
-                        let mut id = String::new();
-                        let mut start = 0u64;
-                        let mut size = 0u64;
+                    "device" => {
+                        let mut dev_name = if !sub_family_name.is_empty() {
+                            sub_family_name.clone()
+                        } else {
+                            family_name.clone()
+                        };
                         for attr in e.attributes().flatten() {
-                            match attr.key.as_ref() {
-                                b"id" | b"name" => {
-                                    id = String::from_utf8_lossy(&attr.value).to_string();
-                                }
-                                b"start" => start = parse_u64_radix(&String::from_utf8_lossy(&attr.value)).unwrap_or(0),
-                                b"size" => size = parse_u64_radix(&String::from_utf8_lossy(&attr.value)).unwrap_or(0),
-                                _ => {}
+                            if attr.key.as_ref() == b"Dname" {
+                                dev_name = String::from_utf8_lossy(&attr.value).to_string();
                             }
                         }
-                        if id.to_ascii_uppercase().contains("IRAM") && size > 0 {
-                            if let Some(d) = &mut cur_device {
-                                d.ram_start = start;
-                                d.ram_size = size;
-                            } else {
-                                family_ram = (start, size);
+                        if !dev_name.is_empty() {
+                            let (ram_start, ram_size) = sub_ram
+                                .or(family_ram)
+                                .unwrap_or((0x2000_0000u64, 0x8000u64));
+                            let core_type = sub_core
+                                .clone()
+                                .or_else(|| family_core.clone())
+                                .unwrap_or_else(|| "armv7m".to_string());
+                            let mut merged_algos = Vec::new();
+                            for a in &family_algos {
+                                push_pdsc_algo(&mut merged_algos, a.clone());
                             }
+                            for a in &sub_algos {
+                                push_pdsc_algo(&mut merged_algos, a.clone());
+                            }
+                            devices.push(PdscDevice {
+                                name: dev_name,
+                                vendor: vendor.clone(),
+                                ram_start,
+                                ram_size,
+                                core_type,
+                                algos: merged_algos,
+                            });
                         }
                     }
-                    "algorithm" => {
-                        for attr in e.attributes().flatten() {
-                            if attr.key.as_ref() == b"name" {
-                                let algo = String::from_utf8_lossy(&attr.value)
-                                    .replace('\\', "/");
-                                if let Some(d) = &mut cur_device {
-                                    d.algo_paths.push(algo);
-                                } else {
-                                    family_algos.push(algo);
-                                }
-                            }
-                        }
-                    }
+                    "memory" => handle_memory(
+                        &e,
+                        &cur_device_name,
+                        in_sub_family,
+                        &mut family_ram,
+                        &mut sub_ram,
+                        &mut dev_ram,
+                    ),
+                    "processor" => handle_processor(
+                        &e,
+                        &cur_device_name,
+                        in_sub_family,
+                        &mut family_core,
+                        &mut sub_core,
+                        &mut dev_core,
+                    ),
+                    "algorithm" => handle_algorithm(
+                        &e,
+                        &cur_device_name,
+                        in_sub_family,
+                        &mut family_algos,
+                        &mut sub_algos,
+                        &mut dev_algos,
+                    ),
                     _ => {}
                 }
             }
@@ -570,11 +828,56 @@ fn parse_pdsc_devices(xml: &str) -> Vec<PdscDevice> {
                 if tag.as_ref() == b"vendor" {
                     in_vendor = false;
                 } else if tag.as_ref() == b"device" {
-                    if let Some(d) = cur_device.take() {
-                        if !d.name.is_empty() {
-                            devices.push(d);
+                    if let Some(dev_name) = cur_device_name.take() {
+                        if !dev_name.is_empty() {
+                            let (ram_start, ram_size) = dev_ram
+                                .or(sub_ram)
+                                .or(family_ram)
+                                .unwrap_or((0x2000_0000u64, 0x8000u64));
+                            let core_type = dev_core
+                                .take()
+                                .or_else(|| sub_core.clone())
+                                .or_else(|| family_core.clone())
+                                .unwrap_or_else(|| "armv7m".to_string());
+                            let mut merged_algos = Vec::new();
+                            for a in &family_algos {
+                                push_pdsc_algo(&mut merged_algos, a.clone());
+                            }
+                            for a in &sub_algos {
+                                push_pdsc_algo(&mut merged_algos, a.clone());
+                            }
+                            for a in dev_algos.drain(..) {
+                                push_pdsc_algo(&mut merged_algos, a);
+                            }
+                            devices.push(PdscDevice {
+                                name: dev_name,
+                                vendor: vendor.clone(),
+                                ram_start,
+                                ram_size,
+                                core_type,
+                                algos: merged_algos,
+                            });
                         }
                     }
+                    dev_ram = None;
+                    dev_core = None;
+                    dev_algos.clear();
+                } else if tag.as_ref() == b"subFamily" {
+                    in_sub_family = false;
+                    sub_family_name.clear();
+                    sub_ram = None;
+                    sub_core = None;
+                    sub_algos.clear();
+                } else if tag.as_ref() == b"family" {
+                    family_name.clear();
+                    family_ram = None;
+                    family_core = None;
+                    family_algos.clear();
+                    in_sub_family = false;
+                    sub_family_name.clear();
+                    sub_ram = None;
+                    sub_core = None;
+                    sub_algos.clear();
                 }
             }
             Ok(Event::Eof) => break,
@@ -658,38 +961,74 @@ pub fn import_keil_file(
         let mut imported = Vec::new();
 
         for dev in devices {
-            if let Some(first_algo) = dev.algo_paths.first() {
-                let key = first_algo.to_ascii_lowercase();
-                if let Some(flm_bytes) = flm_map.get(&key) {
-                    if let Ok(parsed) = parse_flm_bytes(flm_bytes, &dev.name) {
-                        let safe = sanitize_name(&dev.name);
-                        let yaml = build_probe_rs_family_yaml(
-                            &format!("Pack_{}", safe),
-                            &dev.vendor,
-                            &dev.name,
-                            &parsed,
-                            dev.ram_start,
-                            dev.ram_size,
-                            "armv7m",
-                        );
-                        let yaml_file = format!("{}.yaml", safe);
-                        let rec = ImportedChipRecord {
-                            name: dev.name.clone(),
-                            vendor: dev.vendor.clone(),
-                            source: format!("Keil .pack ({})", file_path.file_name().unwrap_or_default().to_string_lossy()),
-                            flash_start: parsed.dev_addr as u64,
-                            flash_size: parsed.dev_size as u64,
-                            ram_start: dev.ram_start,
-                            ram_size: dev.ram_size,
-                            algorithms: dev.algo_paths.clone(),
-                            yaml_file: Some(yaml_file.clone()),
-                        };
-                        if let Ok(saved) =
-                            persist_yaml_record(storage_dir, rec, Some((&yaml_file, &yaml)))
-                        {
-                            imported.push(saved);
+            let mut parsed_algos: Vec<(ParsedFlm, bool)> = Vec::new();
+            let mut loaded_algo_paths: Vec<String> = Vec::new();
+            for algo in &dev.algos {
+                let key = algo.path.trim_start_matches('/').to_ascii_lowercase();
+                let found = flm_map.get(&key).or_else(|| {
+                    let base = Path::new(&key)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    flm_map.iter().find_map(|(k, v)| {
+                        if k.ends_with(&format!("/{base}")) || k == &base {
+                            Some(v)
+                        } else {
+                            None
                         }
+                    })
+                });
+                if let Some(flm_bytes) = found {
+                    if let Ok(mut parsed) = parse_flm_bytes(flm_bytes, &dev.name) {
+                        if let Some(start) = algo.start {
+                            if let Ok(start32) = u32::try_from(start) {
+                                parsed.dev_addr = start32;
+                            }
+                        }
+                        if let Some(sz) = algo.size {
+                            if sz > 0 {
+                                if let Ok(sz32) = u32::try_from(sz) {
+                                    parsed.dev_size = sz32;
+                                }
+                            }
+                        }
+                        parsed_algos.push((parsed, algo.is_default));
+                        loaded_algo_paths.push(algo.path.clone());
                     }
+                }
+            }
+            if !parsed_algos.is_empty() {
+                let safe = sanitize_name(&dev.name);
+                let yaml = build_probe_rs_family_yaml_multi(
+                    &format!("Pack_{}", safe),
+                    &dev.vendor,
+                    &dev.name,
+                    &parsed_algos,
+                    dev.ram_start,
+                    dev.ram_size,
+                    &dev.core_type,
+                );
+                let (flash_start, flash_size) = summarize_nvm_bounds(&parsed_algos);
+                let yaml_file = format!("{}.yaml", safe);
+                let rec = ImportedChipRecord {
+                    name: dev.name.clone(),
+                    vendor: dev.vendor.clone(),
+                    source: format!(
+                        "Keil .pack ({})",
+                        file_path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    flash_start,
+                    flash_size,
+                    ram_start: dev.ram_start,
+                    ram_size: dev.ram_size,
+                    algorithms: loaded_algo_paths,
+                    yaml_file: Some(yaml_file.clone()),
+                };
+                if let Ok(saved) =
+                    persist_yaml_record(storage_dir, rec, Some((&yaml_file, &yaml)))
+                {
+                    imported.push(saved);
                 }
             }
         }
@@ -1150,6 +1489,79 @@ fn find_loader_in_dir(base_dir: &Path, loader_rel: &str) -> Option<PathBuf> {
     None
 }
 
+fn persist_jlink_multi_bank_target(
+    storage_dir: &Path,
+    chip_name: &str,
+    vendor: &str,
+    source: &str,
+    core_type: &str,
+    ram_start: u64,
+    ram_size: u64,
+    banks: &[(&JLinkFlashBank, &[u8])],
+) -> Result<ImportedChipRecord> {
+    let mut parsed_algos: Vec<(ParsedFlm, bool)> = Vec::new();
+    let mut algo_names: Vec<String> = Vec::new();
+    for &(bank, loader_bytes) in banks {
+        let fallback = if bank.name.is_empty() {
+            chip_name
+        } else {
+            &bank.name
+        };
+        if let Ok(mut parsed) = parse_flm_bytes(loader_bytes, fallback) {
+            if let Some(base) = bank.base_addr {
+                if let Ok(addr32) = u32::try_from(base) {
+                    parsed.dev_addr = addr32;
+                }
+            }
+            if let Some(sz) = bank.max_size {
+                if sz > 0 {
+                    if let Ok(sz32) = u32::try_from(sz) {
+                        parsed.dev_size = sz32;
+                    }
+                }
+            }
+            algo_names.push(parsed.dev_name.clone());
+            parsed_algos.push((parsed, true));
+        }
+    }
+    if parsed_algos.is_empty() {
+        return Err(anyhow!(
+            "No valid CMSIS-FLM flashloader binaries parsed for {chip_name}"
+        ));
+    }
+
+    let safe = sanitize_name(chip_name);
+    let resolved_vendor = if vendor.trim().is_empty() {
+        "J-Flash"
+    } else {
+        vendor.trim()
+    };
+    let effective_ram_size = ram_size.max(0x2000);
+    let yaml = build_probe_rs_family_yaml_multi(
+        &format!("JFlash_{}", safe),
+        resolved_vendor,
+        chip_name,
+        &parsed_algos,
+        ram_start,
+        effective_ram_size,
+        core_type,
+    );
+    let (flash_start, flash_size) = summarize_nvm_bounds(&parsed_algos);
+    let yaml_file = format!("jflash_{}.yaml", safe);
+    let rec = ImportedChipRecord {
+        name: chip_name.to_string(),
+        vendor: resolved_vendor.to_string(),
+        source: source.to_string(),
+        flash_start,
+        flash_size,
+        ram_start,
+        ram_size: effective_ram_size,
+        algorithms: algo_names,
+        yaml_file: Some(yaml_file.clone()),
+    };
+    persist_yaml_record(storage_dir, rec, Some((&yaml_file, &yaml)))
+}
+
 fn persist_jlink_bank_target(
     storage_dir: &Path,
     chip_name: &str,
@@ -1248,30 +1660,33 @@ pub fn import_jflash_file(
 
         for dev in devs {
             let core_type = map_jlink_core_to_probe_rs(&dev.core);
+            let mut bank_buffers: Vec<(&JLinkFlashBank, Vec<u8>)> = Vec::new();
             for bank in &dev.banks {
                 let Some(loader_path) = find_loader_in_dir(xml_dir, &bank.loader_path) else {
                     last_err = Some(format!("Loader not found: {}", bank.loader_path));
                     continue;
                 };
                 if let Ok(bytes) = fs::read(&loader_path) {
-                    match persist_jlink_bank_target(
-                        storage_dir,
-                        &dev.name,
-                        &dev.vendor,
-                        &format!("J-Flash XML ({file_label})"),
-                        core_type,
-                        dev.ram_start,
-                        dev.ram_size,
-                        Some(bank),
-                        &bytes,
-                        &dev.name,
-                    ) {
-                        Ok(rec) => {
-                            imported.push(rec);
-                            break;
-                        }
-                        Err(e) => last_err = Some(e.to_string()),
-                    }
+                    bank_buffers.push((bank, bytes));
+                }
+            }
+            if !bank_buffers.is_empty() {
+                let refs: Vec<(&JLinkFlashBank, &[u8])> = bank_buffers
+                    .iter()
+                    .map(|(b, bytes)| (*b, bytes.as_slice()))
+                    .collect();
+                match persist_jlink_multi_bank_target(
+                    storage_dir,
+                    &dev.name,
+                    &dev.vendor,
+                    &format!("J-Flash XML ({file_label})"),
+                    core_type,
+                    dev.ram_start,
+                    dev.ram_size,
+                    &refs,
+                ) {
+                    Ok(rec) => imported.push(rec),
+                    Err(e) => last_err = Some(e.to_string()),
                 }
             }
         }
@@ -1315,6 +1730,7 @@ pub fn import_jflash_file(
         for xml in &xml_contents {
             for dev in parse_jlink_devices_xml(xml) {
                 let core_type = map_jlink_core_to_probe_rs(&dev.core);
+                let mut bank_slices: Vec<(&JLinkFlashBank, &[u8])> = Vec::new();
                 for bank in &dev.banks {
                     let key = bank.loader_path.trim_start_matches('/').to_ascii_lowercase();
                     let found = loader_map.get(&key).or_else(|| {
@@ -1332,24 +1748,22 @@ pub fn import_jflash_file(
                         })
                     });
                     if let Some(bytes) = found {
-                        match persist_jlink_bank_target(
-                            storage_dir,
-                            &dev.name,
-                            &dev.vendor,
-                            &format!("J-Flash Pack ({file_label})"),
-                            core_type,
-                            dev.ram_start,
-                            dev.ram_size,
-                            Some(bank),
-                            bytes,
-                            &dev.name,
-                        ) {
-                            Ok(rec) => {
-                                imported.push(rec);
-                                break;
-                            }
-                            Err(e) => last_err = Some(e.to_string()),
-                        }
+                        bank_slices.push((bank, bytes.as_slice()));
+                    }
+                }
+                if !bank_slices.is_empty() {
+                    match persist_jlink_multi_bank_target(
+                        storage_dir,
+                        &dev.name,
+                        &dev.vendor,
+                        &format!("J-Flash Pack ({file_label})"),
+                        core_type,
+                        dev.ram_start,
+                        dev.ram_size,
+                        &bank_slices,
+                    ) {
+                        Ok(rec) => imported.push(rec),
+                        Err(e) => last_err = Some(e.to_string()),
                     }
                 }
             }

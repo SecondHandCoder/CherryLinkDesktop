@@ -23,6 +23,7 @@ namespace CherryLink
 {
 class DapPage;
 class FlashPage;
+class Isd2360Page;
 class SerialPanel;
 class SettingsPage;
 class TitleBar;
@@ -53,12 +54,14 @@ private:
         NavFlash = 1,
         NavSerial = 2,
         NavUpgrade = 3,
-        NavSettings = 4
+        NavSettings = 4,
+        NavIsd2360 = 5
     };
 
     void setupFramelessWindow();
     void setupContentLayout();
     void applySerialFloating(bool floating);
+    void applyIsd2360Visible(bool visible, bool switchToPage = false);
     void ensurePopoutWindow();
     void retranslateUi();
     void refreshNavIcons();
@@ -78,6 +81,7 @@ private:
     QPushButton *m_navSerialBtn = nullptr;
     QPushButton *m_navUpgradeBtn = nullptr;
     QPushButton *m_navSettingsBtn = nullptr;
+    QPushButton *m_navIsdBtn = nullptr;
     QLabel *m_lockNoticeLabel = nullptr;
 
     QStackedWidget *m_pageStack = nullptr;
@@ -97,6 +101,7 @@ private:
 
     UpgradePage *m_upgradePage = nullptr;
     SettingsPage *m_settingsPage = nullptr;
+    Isd2360Page *m_isdPage = nullptr;
 
     QFrame *m_permBanner = nullptr;
     QLabel *m_permBannerLabel = nullptr;

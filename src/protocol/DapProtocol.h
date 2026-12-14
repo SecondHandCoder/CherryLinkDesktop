@@ -53,7 +53,8 @@ public:
         ProgBusNone = 0U,
         ProgBusSpi = 1U,
         ProgBusI2c = 2U,
-        ProgBusMw = 3U
+        ProgBusMw = 3U,
+        ProgBusIsd2360 = 3U
     };
 
     static bool queryInfoString(UsbBulkTransport &transport,

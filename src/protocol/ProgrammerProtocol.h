@@ -66,7 +66,13 @@ public:
         SubMwRead = 0x31U,
         SubMwWrite = 0x32U,
         SubMwErase = 0x33U,
-        SubMwCrc32 = 0x34U
+        SubMwCrc32 = 0x34U,
+
+        SubIsdXfer = 0x30U,
+        SubIsdReadStream = 0x31U,
+        SubIsdWriteStream = 0x32U,
+        SubIsdCrc32 = 0x33U,
+        SubIsdWaitStatus = 0x34U
     };
 
     enum ProgStatus : uint8_t
@@ -79,7 +85,38 @@ public:
         ErrNack = 0x05U,
         ErrAbort = 0x06U,
         ErrUsb = 0x07U,
-        ErrUnsup = 0x08U
+        ErrUnsup = 0x08U,
+        ErrChip = 0x09U
+    };
+
+    enum ProgCapBits : uint32_t
+    {
+        ProgCapSpi = (1U << 0),
+        ProgCapI2c = (1U << 1),
+        ProgCapIsd2360 = (1U << 2),
+        ProgCapResetPin = (1U << 3),
+        ProgCapCrc32 = (1U << 4),
+        ProgCapStream = (1U << 5)
+    };
+
+    enum IsdFlag : uint8_t
+    {
+        IsdFlagNone = 0U,
+        IsdFlagKeepCs = (1U << 0),
+        IsdFlagWaitRdy = (1U << 1),
+        IsdFlagFlowDelay = (1U << 2),
+        IsdFlagCheckMisoInt = (1U << 3)
+    };
+
+    struct IsdChipId
+    {
+        uint8_t partId = 0;
+        uint8_t manId = 0;
+        uint8_t memType = 0;
+        uint8_t devId = 0;
+        uint8_t statusByte = 0;
+        QString modelName;
+        uint32_t flashSizeBytes = 0;
     };
 
     enum MwOp : uint8_t
@@ -128,6 +165,19 @@ public:
     static QByteArray buildMwEraseReq(uint8_t addrBits, uint16_t addr, uint16_t timeoutMs);
     static QByteArray buildMwCrc32Req(uint8_t addrBits, bool org16Bit, uint16_t startAddr,
                                       uint16_t count);
+
+    static QByteArray buildIsdXferReq(uint8_t flags, const QByteArray &txData);
+    static QByteArray buildIsdReadStreamReq(uint8_t opcode, uint8_t addrBytes, uint8_t flags,
+                                            uint16_t addrDelayUs, uint16_t timeoutMs,
+                                            uint32_t addr, uint32_t totalLen);
+    static QByteArray buildIsdWriteStreamReq(uint8_t opcode, uint8_t addrBytes, uint8_t flags,
+                                             uint16_t byteDelayUs, uint16_t timeoutMs,
+                                             uint32_t addr, uint32_t totalLen);
+    static QByteArray buildIsdCrc32Req(uint8_t opcode, uint8_t addrBytes, uint8_t flags,
+                                       uint16_t addrDelayUs, uint16_t timeoutMs,
+                                       uint32_t addr, uint32_t totalLen);
+    static QByteArray buildIsdWaitStatusReq(uint8_t pollCmd, uint8_t mask, uint8_t expect,
+                                            uint32_t timeoutMs);
 
     // Control
     static bool sendAbort(UsbBulkTransport &transport);
@@ -218,6 +268,53 @@ public:
     static bool mwCrc32(UsbBulkTransport &transport, uint8_t addrBits, bool org16Bit,
                         uint16_t startAddr, uint16_t count, uint32_t &crcOut,
                         QString *errorOut = nullptr);
+
+    // ISD2360 Voice IC operations (PROG_BUS_ISD2360 = 3)
+    static bool isdXfer(UsbBulkTransport &transport, uint8_t flags, const QByteArray &txData,
+                        QByteArray &rxDataOut, uint8_t *rdyPinOut = nullptr,
+                        QString *errorOut = nullptr, int timeoutMs = 2000);
+    static bool isdWaitStatus(UsbBulkTransport &transport, uint8_t mask, uint8_t expect,
+                              uint32_t timeoutMs, uint8_t *isdStatusOut = nullptr,
+                              uint8_t pollCmd = 0x40U, QString *errorOut = nullptr);
+    static bool isdReadStatus(UsbBulkTransport &transport, uint8_t &statusByteOut,
+                              uint8_t *rdyPinOut = nullptr, QString *errorOut = nullptr);
+    static bool isdReadInt(UsbBulkTransport &transport, uint8_t &statusOut, uint8_t &intOut,
+                           QString *errorOut = nullptr);
+    static bool isdSimpleCmd(UsbBulkTransport &transport, uint8_t cmd, bool waitRdy = true,
+                             QString *errorOut = nullptr);
+    static bool isdPowerUpAndInit(UsbBulkTransport &transport, bool useHardwareRdy,
+                                  QString *errorOut = nullptr);
+    static bool isdReadId(UsbBulkTransport &transport, IsdChipId &idOut, bool waitRdy = true,
+                          QString *errorOut = nullptr);
+    static bool isdChipErase(UsbBulkTransport &transport, uint32_t timeoutMs = 15000,
+                             QString *errorOut = nullptr);
+    static bool isdEraseRange(UsbBulkTransport &transport, uint32_t startAddr, uint32_t endAddr,
+                              uint32_t timeoutMs = 10000, QString *errorOut = nullptr);
+    static bool isdReadCfgReg(UsbBulkTransport &transport, uint8_t regAddr, uint8_t len,
+                              QByteArray &valsOut, bool waitRdy = true,
+                              QString *errorOut = nullptr);
+    static bool isdWriteCfgReg(UsbBulkTransport &transport, uint8_t regAddr,
+                               const QByteArray &vals, bool waitRdy = true,
+                               QString *errorOut = nullptr);
+    static bool isdPlayVp(UsbBulkTransport &transport, uint16_t vpIndex, bool waitRdy = true,
+                          QString *errorOut = nullptr);
+    static bool isdExeVm(UsbBulkTransport &transport, uint16_t vmIndex, bool waitRdy = true,
+                         QString *errorOut = nullptr);
+    static bool isdReadStream(UsbBulkTransport &transport, uint8_t flags, uint16_t addrDelayUs,
+                              uint16_t timeoutMs, uint32_t addr, uint32_t totalLen,
+                              QByteArray &dataOut, uint32_t *deviceCrcOut = nullptr,
+                              const ProgressCb &progress = {},
+                              const std::atomic_bool *abortFlag = nullptr,
+                              QString *errorOut = nullptr);
+    static bool isdWriteStream(UsbBulkTransport &transport, uint8_t flags, uint16_t byteDelayUs,
+                               uint16_t timeoutMs, uint32_t addr, const QByteArray &data,
+                               uint32_t *deviceCrcOut = nullptr, const ProgressCb &progress = {},
+                               const std::atomic_bool *abortFlag = nullptr,
+                               QString *errorOut = nullptr);
+    static bool isdVerifyCrc32(UsbBulkTransport &transport, uint8_t flags, uint16_t addrDelayUs,
+                               uint16_t timeoutMs, uint32_t addr, uint32_t totalLen,
+                               uint32_t &crcOut, uint8_t *isdStatusOut = nullptr,
+                               QString *errorOut = nullptr);
 };
 
 } // namespace CherryLink

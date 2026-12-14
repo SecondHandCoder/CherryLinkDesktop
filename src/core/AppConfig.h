@@ -64,11 +64,15 @@ public:
     QString desktopGithubRepo() const;
     void setDesktopGithubRepo(const QString &repo);
 
+    bool isd2360Enabled() const;
+    void setIsd2360Enabled(bool enabled);
+
 signals:
     void themeChanged(CherryLink::ThemeMode theme);
     void languageChanged(CherryLink::Language language);
     void serialFloatingChanged(bool floating);
     void networkSettingsChanged();
+    void isd2360EnabledChanged(bool enabled);
 
 private:
     explicit AppConfig(QObject *parent = nullptr);
