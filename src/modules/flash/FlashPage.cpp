@@ -1,14 +1,21 @@
 #include "modules/flash/FlashPage.h"
 
 #include "app/ThemeManager.h"
+#include "core/AppConfig.h"
 #include "core/AppLog.h"
 #include "core/DeviceManager.h"
 #include "core/HardwareTypes.h"
+#include "modules/flash/BusDebugDialog.h"
+#include "modules/flash/FlashToolsDialogs.h"
 #include "modules/flash/HexEditorWidget.h"
+#include "protocol/ProgrammerProtocol.h"
 #include "widgets/PinoutDiagramWidget.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
@@ -16,16 +23,20 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QStyle>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -97,6 +108,9 @@ FlashPage::FlashPage(QWidget *parent)
     m_clockLabel = new QLabel(m_chipGroup);
     m_clockCombo = new QComboBox(m_chipGroup);
 
+    m_busDebugBtn = new QPushButton(m_chipGroup);
+    m_securityBtn = new QPushButton(m_chipGroup);
+    m_statusRegBtn = new QPushButton(m_chipGroup);
     m_jedecBtn = new QPushButton(m_chipGroup);
     m_jedecBtn->setProperty("variant", QStringLiteral("primary"));
 
@@ -105,6 +119,9 @@ FlashPage::FlashPage(QWidget *parent)
     busRow->addWidget(m_clockLabel);
     busRow->addWidget(m_clockCombo);
     busRow->addStretch(1);
+    busRow->addWidget(m_busDebugBtn);
+    busRow->addWidget(m_securityBtn);
+    busRow->addWidget(m_statusRegBtn);
     busRow->addWidget(m_jedecBtn);
     chipGroupLayout->addLayout(busRow);
 
@@ -149,6 +166,9 @@ FlashPage::FlashPage(QWidget *parent)
 
     m_i2cFullRangeCheck = new QCheckBox(m_i2cRangeBar);
     m_i2cFullRangeCheck->setChecked(true);
+    m_i2cAddrLabel = new QLabel(m_i2cRangeBar);
+    m_i2cAddrEdit = new QLineEdit(QStringLiteral("0x50"), m_i2cRangeBar);
+    m_i2cAddrEdit->setMaximumWidth(64);
     m_i2cStartAddrLabel = new QLabel(m_i2cRangeBar);
     m_i2cStartAddrEdit = new QLineEdit(QStringLiteral("0x0000"), m_i2cRangeBar);
     m_i2cStartAddrEdit->setMaximumWidth(92);
@@ -159,7 +179,10 @@ FlashPage::FlashPage(QWidget *parent)
     m_i2cWriteAllBtn = new QPushButton(m_i2cRangeBar);
 
     i2cRangeLayout->addWidget(m_i2cFullRangeCheck);
-    i2cRangeLayout->addSpacing(6);
+    i2cRangeLayout->addSpacing(4);
+    i2cRangeLayout->addWidget(m_i2cAddrLabel);
+    i2cRangeLayout->addWidget(m_i2cAddrEdit);
+    i2cRangeLayout->addSpacing(4);
     i2cRangeLayout->addWidget(m_i2cStartAddrLabel);
     i2cRangeLayout->addWidget(m_i2cStartAddrEdit);
     i2cRangeLayout->addWidget(m_i2cLengthLabel);
@@ -180,6 +203,10 @@ FlashPage::FlashPage(QWidget *parent)
     auto *opsRow = new QHBoxLayout();
     opsRow->setSpacing(6);
     m_loadBtn = new QPushButton(m_editorCard);
+    m_recentBtn = new QPushButton(m_editorCard);
+    m_recentBtn->setProperty("variant", QStringLiteral("ghost"));
+    m_recentMenu = new QMenu(this);
+    m_recentBtn->setMenu(m_recentMenu);
     m_saveBtn = new QPushButton(m_editorCard);
     m_readBtn = new QPushButton(m_editorCard);
     m_eraseBtn = new QPushButton(m_editorCard);
@@ -194,6 +221,7 @@ FlashPage::FlashPage(QWidget *parent)
     m_abortBtn->setEnabled(false);
 
     opsRow->addWidget(m_loadBtn);
+    opsRow->addWidget(m_recentBtn);
     opsRow->addWidget(m_saveBtn);
     opsRow->addSpacing(4);
     opsRow->addWidget(m_readBtn);
@@ -236,6 +264,7 @@ FlashPage::FlashPage(QWidget *parent)
     m_fillSelBtn = new QPushButton(m_editorCard);
     m_discardEditsBtn = new QPushButton(m_editorCard);
     m_fillBtn = new QPushButton(m_editorCard);
+    m_diffBtn = new QPushButton(m_editorCard);
 
     toolsRow->addWidget(m_editModeBtn);
     toolsRow->addSpacing(4);
@@ -246,6 +275,7 @@ FlashPage::FlashPage(QWidget *parent)
     toolsRow->addWidget(m_findHexCheck);
     toolsRow->addWidget(m_findBtn);
     toolsRow->addStretch(1);
+    toolsRow->addWidget(m_diffBtn);
     toolsRow->addWidget(m_undoBtn);
     toolsRow->addWidget(m_redoBtn);
     toolsRow->addWidget(m_fillSelBtn);
@@ -287,6 +317,28 @@ FlashPage::FlashPage(QWidget *parent)
             qOverload<int>(&QComboBox::currentIndexChanged),
             this,
             &FlashPage::onBusTypeChanged);
+    connect(m_clockCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (m_restoringConfig)
+        {
+            return;
+        }
+        const auto busMode = static_cast<PinoutMode>(m_busCombo->currentData().toInt());
+        const quint32 hz = currentClockHz();
+        if (busMode == PinoutMode::I2c)
+        {
+            AppConfig::instance().setFlashI2cClockHz(hz);
+        }
+        else
+        {
+            AppConfig::instance().setFlashSpiClockHz(hz);
+        }
+    });
+    connect(m_autoEraseVerifyCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setFlashAutoErase(checked);
+        }
+    });
     connect(m_vendorCombo,
             qOverload<int>(&QComboBox::currentIndexChanged),
             this,
@@ -298,6 +350,10 @@ FlashPage::FlashPage(QWidget *parent)
             &FlashPage::onModelChanged);
 
     connect(m_jedecBtn, &QPushButton::clicked, this, &FlashPage::onIdentifyClicked);
+    connect(m_statusRegBtn, &QPushButton::clicked, this, &FlashPage::onStatusRegClicked);
+    connect(m_securityBtn, &QPushButton::clicked, this, &FlashPage::onSecurityClicked);
+    connect(m_busDebugBtn, &QPushButton::clicked, this, &FlashPage::onBusDebugClicked);
+    connect(m_diffBtn, &QPushButton::clicked, this, &FlashPage::onDiffClicked);
     connect(m_loadBtn, &QPushButton::clicked, this, &FlashPage::onLoadFileClicked);
     connect(m_saveBtn, &QPushButton::clicked, this, &FlashPage::onSaveFileClicked);
     connect(m_readBtn, &QPushButton::clicked, this, &FlashPage::onReadClicked);
@@ -330,6 +386,7 @@ FlashPage::FlashPage(QWidget *parent)
 
     connect(m_hexEditor, &HexEditorWidget::cursorChanged, this, &FlashPage::updateHexStatusBar);
     connect(m_hexEditor, &HexEditorWidget::documentEdited, this, [this]() {
+        recomputeDocChecksums();
         setLocked(m_globalLocked);
         updateHexStatusBar(m_hexEditor->cursorOffset(), m_doc->byteAt(m_hexEditor->cursorOffset()),
                            m_doc->isModified(m_hexEditor->cursorOffset()));
@@ -449,6 +506,13 @@ FlashPage::FlashPage(QWidget *parent)
                                                      .arg(summary, chosen.vendor, chosen.displayName()));
                     }
                 }
+                else if (ok &&
+                         static_cast<PinoutMode>(m_busCombo->currentData().toInt()) == PinoutMode::I2c &&
+                         jedecOrAddr >= 0x08U && jedecOrAddr <= 0x77U)
+                {
+                    m_i2cAddrEdit->setText(
+                        QStringLiteral("0x%1").arg(jedecOrAddr, 2, 16, QLatin1Char('0')).toUpper());
+                }
             });
     connect(&dm, &DeviceManager::flashReadFinished, this,
             [this](bool ok, const QByteArray &data, const QString &message, double speedKBps,
@@ -464,7 +528,10 @@ FlashPage::FlashPage(QWidget *parent)
                 {
                     m_hasLoadedData = true;
                     m_bufferBaseAddr = m_pendingReadBaseAddr;
+                    m_lastChipReadData = data;
+                    m_lastChipReadBaseAddr = m_pendingReadBaseAddr;
                     m_doc->setData(data);
+                    recomputeDocChecksums();
                     m_hexEditor->setBaseAddress(m_bufferBaseAddr);
                     m_hexEditor->refreshFromDocument();
                     m_undoBtn->setEnabled(false);
@@ -484,7 +551,66 @@ FlashPage::FlashPage(QWidget *parent)
             });
 
     retranslateUi();
+    restoreConfigState();
+}
+
+void FlashPage::restoreConfigState()
+{
+    m_restoringConfig = true;
+    auto &cfg = AppConfig::instance();
+
+    const int busIdx = m_busCombo->findData(cfg.flashBusMode());
+    m_busCombo->blockSignals(true);
+    if (busIdx >= 0)
+    {
+        m_busCombo->setCurrentIndex(busIdx);
+    }
+    m_busCombo->blockSignals(false);
     onBusTypeChanged();
+
+    const auto mode = static_cast<PinoutMode>(m_busCombo->currentData().toInt());
+    const quint32 savedClk = (mode == PinoutMode::I2c) ? cfg.flashI2cClockHz() : cfg.flashSpiClockHz();
+    const int clkIdx = m_clockCombo->findData(savedClk);
+    if (clkIdx >= 0)
+    {
+        m_clockCombo->setCurrentIndex(clkIdx);
+    }
+
+    const QString savedVendor = cfg.flashLastVendor();
+    if (!savedVendor.isEmpty())
+    {
+        for (int i = 1; i < m_vendorCombo->count(); ++i)
+        {
+            if (m_vendorCombo->itemData(i).toString().compare(savedVendor, Qt::CaseInsensitive) == 0)
+            {
+                m_vendorCombo->blockSignals(true);
+                m_vendorCombo->setCurrentIndex(i);
+                m_vendorCombo->blockSignals(false);
+                break;
+            }
+        }
+        rebuildModelList();
+    }
+
+    const QString savedChip = cfg.flashLastChip();
+    if (!savedChip.isEmpty())
+    {
+        for (int i = 0; i < m_currentChips.size(); ++i)
+        {
+            if (m_currentChips.at(i).name.compare(savedChip, Qt::CaseInsensitive) == 0)
+            {
+                m_modelCombo->blockSignals(true);
+                m_modelCombo->setCurrentIndex(i);
+                m_modelCombo->blockSignals(false);
+                onModelChanged(i);
+                break;
+            }
+        }
+    }
+
+    m_autoEraseVerifyCheck->setChecked(cfg.flashAutoErase());
+    m_restoringConfig = false;
+    setLocked(m_globalLocked);
 }
 
 void FlashPage::setLocked(bool locked)
@@ -497,12 +623,14 @@ void FlashPage::setLocked(bool locked)
     const auto busMode = static_cast<PinoutMode>(m_busCombo->currentData().toInt());
     const bool isI2c = (busMode == PinoutMode::I2c);
     const bool showPreErase = (chip.category == ChipCategory::SpiFlash);
+    const bool fullRange = m_i2cFullRangeCheck ? m_i2cFullRangeCheck->isChecked() : true;
     const bool exceedsChip =
-        chip.isValid() &&
+        chip.isValid() && fullRange &&
         (static_cast<uint64_t>(m_bufferBaseAddr) + m_doc->size() > chip.capacityBytes);
     const bool writeAllExceeds = chip.isValid() && m_doc->size() > chip.capacityBytes;
 
     m_loadBtn->setEnabled(controlsEnabled);
+    m_recentBtn->setEnabled(controlsEnabled);
     m_saveBtn->setEnabled(controlsEnabled);
     m_readBtn->setEnabled(controlsEnabled);
     m_eraseBtn->setEnabled(controlsEnabled);
@@ -516,21 +644,38 @@ void FlashPage::setLocked(bool locked)
     m_verifyBtn->setEnabled(controlsEnabled);
     m_blankBtn->setEnabled(controlsEnabled);
     m_autoEraseVerifyCheck->setVisible(showPreErase);
-    m_autoEraseVerifyCheck->setEnabled(controlsEnabled && showPreErase);
+    m_autoEraseVerifyCheck->setEnabled(controlsEnabled && showPreErase && fullRange);
+    m_busDebugBtn->setEnabled(controlsEnabled);
+    m_securityBtn->setVisible(showPreErase);
+    m_securityBtn->setEnabled(controlsEnabled && showPreErase);
+    m_statusRegBtn->setVisible(showPreErase);
+    m_statusRegBtn->setEnabled(controlsEnabled && showPreErase);
 
     if (m_i2cRangeBar)
     {
-        m_i2cRangeBar->setVisible(isI2c);
+        m_i2cRangeBar->setVisible(true);
         m_i2cRangeBar->setEnabled(controlsEnabled);
-        const bool rangeEditable = controlsEnabled && isI2c && !m_i2cFullRangeCheck->isChecked();
+        const bool rangeEditable = controlsEnabled && !fullRange;
+        if (m_i2cAddrLabel)
+        {
+            m_i2cAddrLabel->setVisible(isI2c);
+        }
+        if (m_i2cAddrEdit)
+        {
+            m_i2cAddrEdit->setVisible(isI2c);
+            m_i2cAddrEdit->setEnabled(controlsEnabled && isI2c);
+        }
         m_i2cStartAddrEdit->setEnabled(rangeEditable);
         m_i2cLengthEdit->setEnabled(rangeEditable);
+        m_i2cReadAllBtn->setVisible(isI2c);
         m_i2cReadAllBtn->setEnabled(controlsEnabled && isI2c);
+        m_i2cWriteAllBtn->setVisible(isI2c);
         m_i2cWriteAllBtn->setEnabled(controlsEnabled && isI2c && !m_doc->isEmpty() && !writeAllExceeds);
     }
 
     const bool editable = controlsEnabled && !m_hexEditor->isReadOnly();
     m_editModeBtn->setEnabled(controlsEnabled);
+    m_diffBtn->setEnabled(controlsEnabled && !m_doc->isEmpty());
     m_fillBtn->setEnabled(editable);
     m_fillSelBtn->setEnabled(editable && !m_doc->isEmpty());
     m_discardEditsBtn->setEnabled(controlsEnabled && m_doc->modifiedCount() > 0);
@@ -614,12 +759,23 @@ void FlashPage::retranslateUi()
     m_modelLabel->setText(tr("Chip Model:"));
 
     const auto mode = static_cast<PinoutMode>(m_busCombo->currentData().toInt());
-    m_jedecBtn->setText(mode == PinoutMode::I2c ? tr("Probe I2C")
+    m_busDebugBtn->setText(tr("Bus Debug"));
+    m_busDebugBtn->setToolTip(
+        tr("Open raw SPI / I2C bus debug console (manual TX/RX, CS/RESET pins, I2C scan)"));
+    m_securityBtn->setText(tr("UID / Security"));
+    m_securityBtn->setToolTip(
+        tr("Read 64-bit Unique ID (0x4B) and read/erase/program Security Registers #1..#3 (OTP)"));
+    m_statusRegBtn->setText(tr("Status Reg / QE"));
+    m_statusRegBtn->setToolTip(
+        tr("Read/Write SPI Flash status registers (SR1/SR2/SR3) and toggle Quad Enable (QE) bit"));
+    m_jedecBtn->setText(mode == PinoutMode::I2c ? tr("Scan I2C Bus")
                                                 : tr("Auto Identify (SFDP/JEDEC)"));
 
     m_i2cBannerText->setText(
         tr("I2C Warning: CN1 has no onboard pull-ups. Ensure external pull-up resistors and VREF are connected."));
     m_i2cFullRangeCheck->setText(tr("Full Chip"));
+    m_i2cAddrLabel->setText(tr("I2C Addr:"));
+    m_i2cAddrEdit->setPlaceholderText(QStringLiteral("0x50"));
     m_i2cStartAddrLabel->setText(tr("Start Addr:"));
     m_i2cStartAddrEdit->setPlaceholderText(QStringLiteral("0x0000"));
     m_i2cLengthLabel->setText(tr("Length (B):"));
@@ -627,7 +783,9 @@ void FlashPage::retranslateUi()
     m_i2cWriteAllBtn->setText(tr("Write All"));
 
     m_loadBtn->setText(tr("Load File"));
+    m_recentBtn->setText(tr("Recent"));
     m_saveBtn->setText(tr("Save File"));
+    rebuildRecentMenu();
     m_readBtn->setText(tr("Read"));
     m_eraseBtn->setText(tr("Erase"));
     m_writeBtn->setText(tr("Write"));
@@ -649,6 +807,8 @@ void FlashPage::retranslateUi()
     m_fillSelBtn->setText(tr("Fill Sel"));
     m_discardEditsBtn->setText(tr("Discard Edits"));
     m_fillBtn->setText(tr("Fill 0xFF"));
+    m_diffBtn->setText(tr("Diff"));
+    m_diffBtn->setToolTip(tr("Compare current buffer against a file or last chip readout"));
 
     if (!m_flashOpRunning)
     {
@@ -774,18 +934,33 @@ void FlashPage::rebuildModelList()
 void FlashPage::onBusTypeChanged()
 {
     const auto mode = static_cast<PinoutMode>(m_busCombo->currentData().toInt());
+    if (!m_restoringConfig)
+    {
+        AppConfig::instance().setFlashBusMode(static_cast<int>(mode));
+    }
     m_pinoutWidget->setMode(mode);
     m_jedecBtn->setEnabled(true);
-    m_jedecBtn->setText(mode == PinoutMode::I2c ? tr("Probe I2C")
+    m_jedecBtn->setText(mode == PinoutMode::I2c ? tr("Scan I2C Bus")
                                                 : tr("Auto Identify (SFDP/JEDEC)"));
     m_i2cBanner->setVisible(mode == PinoutMode::I2c);
-    m_i2cRangeBar->setVisible(mode == PinoutMode::I2c);
+    m_i2cRangeBar->setVisible(true);
 
     m_chipFilterEdit->blockSignals(true);
     m_chipFilterEdit->clear();
     m_chipFilterEdit->blockSignals(false);
 
     rebuildClockList(mode);
+    if (!m_restoringConfig)
+    {
+        const quint32 savedClk =
+            (mode == PinoutMode::I2c) ? AppConfig::instance().flashI2cClockHz()
+                                      : AppConfig::instance().flashSpiClockHz();
+        const int clkIdx = m_clockCombo->findData(savedClk);
+        if (clkIdx >= 0)
+        {
+            m_clockCombo->setCurrentIndex(clkIdx);
+        }
+    }
     rebuildVendorList(mode);
     m_vendorCombo->blockSignals(true);
     m_vendorCombo->setCurrentIndex(0);
@@ -795,6 +970,10 @@ void FlashPage::onBusTypeChanged()
 
 void FlashPage::onVendorFilterChanged()
 {
+    if (!m_restoringConfig)
+    {
+        AppConfig::instance().setFlashLastVendor(m_vendorCombo->currentData().toString());
+    }
     rebuildModelList();
 }
 
@@ -913,13 +1092,27 @@ QByteArray FlashPage::extractTargetSlice(uint32_t startAddr, uint32_t len, bool 
 
 void FlashPage::onModelChanged(int index)
 {
-    Q_UNUSED(index)
+    ChipEntry baseChip;
+    if (index >= 0 && index < m_currentChips.size())
+    {
+        baseChip = m_currentChips.at(index);
+    }
+    if (!m_restoringConfig && baseChip.isValid())
+    {
+        AppConfig::instance().setFlashLastChip(baseChip.name);
+    }
+    if (baseChip.isValid() && baseChip.category == ChipCategory::I2cEeprom && m_i2cAddrEdit)
+    {
+        m_i2cAddrEdit->setText(
+            QStringLiteral("0x%1").arg(baseChip.devAddr7b, 2, 16, QLatin1Char('0')).toUpper());
+    }
     const ChipEntry chip = currentChip();
     const uint32_t targetCap = chip.isValid() ? chip.capacityBytes : kDefaultBufferFallbackSize;
     if (!m_hasLoadedData && m_doc->modifiedCount() == 0 && m_doc->size() != targetCap)
     {
         m_bufferBaseAddr = 0U;
         m_doc->resizeAndFill(targetCap, 0xFFU);
+        recomputeDocChecksums();
         m_hexEditor->setBaseAddress(0U);
         m_hexEditor->refreshFromDocument();
         m_undoBtn->setEnabled(false);
@@ -944,7 +1137,17 @@ ChipEntry FlashPage::currentChip() const
     const int idx = m_modelCombo->currentIndex();
     if (idx >= 0 && idx < m_currentChips.size())
     {
-        return m_currentChips.at(idx);
+        ChipEntry c = m_currentChips.at(idx);
+        if (c.category == ChipCategory::I2cEeprom && m_i2cAddrEdit)
+        {
+            bool ok = false;
+            const uint addr = m_i2cAddrEdit->text().trimmed().toUInt(&ok, 16);
+            if (ok && addr >= 0x03U && addr <= 0x77U)
+            {
+                c.devAddr7b = static_cast<uint8_t>(addr);
+            }
+        }
+        return c;
     }
     return ChipEntry{};
 }
@@ -967,6 +1170,490 @@ void FlashPage::onIdentifyClicked()
     DeviceManager::instance().runFlashIdentify(chip, currentClockHz());
 }
 
+void FlashPage::onStatusRegClicked()
+{
+    const ChipEntry chip = currentChip();
+    if (!chip.isValid() || chip.category != ChipCategory::SpiFlash || m_globalLocked || m_flashOpRunning)
+    {
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("SPI Flash Status Registers & QE Bit"));
+    dlg.setMinimumWidth(520);
+
+    auto *root = new QVBoxLayout(&dlg);
+    root->setSpacing(10);
+
+    auto *infoLabel = new QLabel(
+        tr("Target: %1 (%2) — Reading live status registers...")
+            .arg(chip.name, chip.vendor),
+        &dlg);
+    infoLabel->setWordWrap(true);
+    root->addWidget(infoLabel);
+
+    auto *quickRow = new QHBoxLayout();
+    auto *qeCheck = new QCheckBox(tr("QE (Quad Enable)"), &dlg);
+    qeCheck->setEnabled(false);
+    auto *clearWpBtn = new QPushButton(tr("Clear Write Protect (BP/CMP)"), &dlg);
+    clearWpBtn->setEnabled(false);
+    quickRow->addWidget(qeCheck);
+    quickRow->addStretch(1);
+    quickRow->addWidget(clearWpBtn);
+    root->addLayout(quickRow);
+
+    auto *grid = new QGridLayout();
+    grid->setHorizontalSpacing(10);
+    grid->setVerticalSpacing(6);
+
+    auto *sr1WriteCheck = new QCheckBox(tr("SR1 (0x05/0x01)"), &dlg);
+    auto *sr2WriteCheck = new QCheckBox(tr("SR2 (0x35/0x31)"), &dlg);
+    auto *sr3WriteCheck = new QCheckBox(tr("SR3 (0x15/0x11)"), &dlg);
+
+    auto makeHexEdit = [&dlg]() {
+        auto *edit = new QLineEdit(QStringLiteral("0x00"), &dlg);
+        edit->setMaximumWidth(88);
+        return edit;
+    };
+    auto *sr1Edit = makeHexEdit();
+    auto *sr2Edit = makeHexEdit();
+    auto *sr3Edit = makeHexEdit();
+
+    auto *sr1BitsLabel = new QLabel(QStringLiteral("--"), &dlg);
+    auto *sr2BitsLabel = new QLabel(QStringLiteral("--"), &dlg);
+    auto *sr3BitsLabel = new QLabel(QStringLiteral("--"), &dlg);
+    sr1BitsLabel->setObjectName(QStringLiteral("MutedLabel"));
+    sr2BitsLabel->setObjectName(QStringLiteral("MutedLabel"));
+    sr3BitsLabel->setObjectName(QStringLiteral("MutedLabel"));
+
+    grid->addWidget(sr1WriteCheck, 0, 0);
+    grid->addWidget(sr1Edit, 0, 1);
+    grid->addWidget(sr1BitsLabel, 0, 2);
+    grid->addWidget(sr2WriteCheck, 1, 0);
+    grid->addWidget(sr2Edit, 1, 1);
+    grid->addWidget(sr2BitsLabel, 1, 2);
+    grid->addWidget(sr3WriteCheck, 2, 0);
+    grid->addWidget(sr3Edit, 2, 1);
+    grid->addWidget(sr3BitsLabel, 2, 2);
+    grid->setColumnStretch(2, 1);
+    root->addLayout(grid);
+
+    auto *volatileCheck = new QCheckBox(tr("Volatile write (0x50, lost on power cycle)"), &dlg);
+    root->addWidget(volatileCheck);
+
+    auto *safetyLabel = new QLabel(
+        tr("Note: Avoid setting SRP1 or OTP lock bits (LB1..3) unless permanent protection is intended."),
+        &dlg);
+    safetyLabel->setObjectName(QStringLiteral("MutedLabel"));
+    safetyLabel->setWordWrap(true);
+    root->addWidget(safetyLabel);
+
+    auto *statusLabel = new QLabel(tr("Reading SR1/SR2/SR3..."), &dlg);
+    statusLabel->setWordWrap(true);
+    root->addWidget(statusLabel);
+
+    auto *btnRow = new QHBoxLayout();
+    auto *readBtn = new QPushButton(tr("Read"), &dlg);
+    auto *writeBtn = new QPushButton(tr("Write Selected"), &dlg);
+    writeBtn->setProperty("variant", QStringLiteral("primary"));
+    auto *closeBtn = new QPushButton(tr("Close"), &dlg);
+    btnRow->addWidget(readBtn);
+    btnRow->addWidget(writeBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(closeBtn);
+    root->addLayout(btnRow);
+
+    struct DialogState
+    {
+        ProgrammerProtocol::SpiStatusRegInfo lastInfo;
+        bool hasRead = false;
+        bool requestInFlight = false;
+        bool syncingUi = false;
+    };
+    auto state = std::make_shared<DialogState>();
+
+    auto parseByteEdit = [](const QLineEdit *edit, uint8_t &outVal) -> bool {
+        const QString s = edit->text().trimmed();
+        if (s.isEmpty())
+        {
+            return false;
+        }
+        bool ok = false;
+        const uint val = s.toUInt(&ok, 16);
+        if (!ok || val > 0xFFU)
+        {
+            return false;
+        }
+        outVal = static_cast<uint8_t>(val);
+        return true;
+    };
+
+    auto refreshDecodedLabels = [=]() {
+        if (state->syncingUi)
+        {
+            return;
+        }
+        state->syncingUi = true;
+
+        uint8_t v1 = 0U;
+        uint8_t v2 = 0U;
+        uint8_t v3 = 0U;
+        const bool ok1 = parseByteEdit(sr1Edit, v1);
+        const bool ok2 = parseByteEdit(sr2Edit, v2);
+        const bool ok3 = parseByteEdit(sr3Edit, v3);
+
+        const uint32_t jedec =
+            (state->hasRead && state->lastInfo.jedecId != 0U) ? state->lastInfo.jedecId : chip.jedecId;
+        const uint8_t qer = state->hasRead ? state->lastInfo.sfdpQer : 0xFFU;
+        ProgrammerProtocol::SpiStatusRegInfo decoded;
+        ProgrammerProtocol::spiDecodeStatusInfo(
+            jedec, qer, v1, ok1, v2, ok2 && (!state->hasRead || state->lastInfo.sr2Valid),
+            v3, ok3 && (!state->hasRead || state->lastInfo.sr3Valid), decoded);
+
+        if (ok1)
+        {
+            if (decoded.qeInSr1Bit6)
+            {
+                sr1BitsLabel->setText(
+                    QStringLiteral("SRP0=%1  QE(S6)=%2  BP=0x%3")
+                        .arg((v1 >> 7) & 1U)
+                        .arg((v1 >> 6) & 1U)
+                        .arg((v1 >> 2) & 0x0FU, 1, 16)
+                        .toUpper());
+            }
+            else
+            {
+                sr1BitsLabel->setText(
+                    QStringLiteral("SRP0=%1  SEC/TB/BP=0x%2  WEL=%3  WIP=%4")
+                        .arg((v1 >> 7) & 1U)
+                        .arg((v1 >> 2) & 0x1FU, 2, 16, QLatin1Char('0'))
+                        .arg((v1 >> 1) & 1U)
+                        .arg(v1 & 1U)
+                        .toUpper());
+            }
+        }
+        else
+        {
+            sr1BitsLabel->setText(tr("Invalid hex (00-FF)"));
+        }
+
+        if (!state->hasRead || state->lastInfo.sr2Valid)
+        {
+            sr2BitsLabel->setText(ok2 ? QStringLiteral("CMP=%1  LB=%2  QE(S9)=%3  SRP1=%4")
+                                            .arg((v2 >> 6) & 1U)
+                                            .arg((v2 >> 3) & 0x07U)
+                                            .arg((v2 >> 1) & 1U)
+                                            .arg(v2 & 1U)
+                                      : tr("Invalid hex (00-FF)"));
+        }
+        else
+        {
+            sr2BitsLabel->setText(tr("Not supported (0x35 -> 0xFF)"));
+        }
+
+        if (!state->hasRead || state->lastInfo.sr3Valid)
+        {
+            sr3BitsLabel->setText(ok3 ? QStringLiteral("HOLD/RST=%1  DRV=%2  WPS=%3")
+                                            .arg((v3 >> 7) & 1U)
+                                            .arg((v3 >> 5) & 0x03U)
+                                            .arg((v3 >> 2) & 1U)
+                                      : tr("Invalid hex (00-FF)"));
+        }
+        else
+        {
+            sr3BitsLabel->setText(tr("Not supported (0x15 -> 0xFF)"));
+        }
+
+        {
+            const QSignalBlocker blocker(qeCheck);
+            qeCheck->setEnabled(!state->requestInFlight && decoded.qeSupported);
+            qeCheck->setChecked(decoded.qeEnabled);
+        }
+
+        state->syncingUi = false;
+    };
+
+    auto applyReadInfo = [=](const ProgrammerProtocol::SpiStatusRegInfo &info) {
+        state->syncingUi = true;
+        state->lastInfo = info;
+        state->hasRead = true;
+
+        sr1Edit->setText(QStringLiteral("0x%1").arg(info.sr1, 2, 16, QLatin1Char('0')).toUpper());
+        sr2Edit->setText(QStringLiteral("0x%1").arg(info.sr2, 2, 16, QLatin1Char('0')).toUpper());
+        sr3Edit->setText(QStringLiteral("0x%1").arg(info.sr3, 2, 16, QLatin1Char('0')).toUpper());
+
+        sr2WriteCheck->setEnabled(info.sr2Valid && !info.qeInSr1Bit6);
+        sr2Edit->setEnabled(info.sr2Valid && !info.qeInSr1Bit6);
+        sr3WriteCheck->setEnabled(info.sr3Valid);
+        sr3Edit->setEnabled(info.sr3Valid);
+        if (!info.sr2Valid || info.qeInSr1Bit6)
+        {
+            sr2WriteCheck->setChecked(false);
+        }
+        if (!info.sr3Valid)
+        {
+            sr3WriteCheck->setChecked(false);
+        }
+
+        const QString qeLocText =
+            !info.qeSupported ? tr("N/A (QER=%1)").arg(info.sfdpQer)
+                              : (info.qeInSr1Bit6 ? tr("SR1.bit6 (S6), QER=%1").arg(info.sfdpQer)
+                                                  : tr("SR2.bit1 (S9), QER=%1").arg(info.sfdpQer));
+        infoLabel->setText(
+            tr("JEDEC: 0x%1  |  QE Location: %2  |  Write Protect: %3")
+                .arg(info.jedecId, 6, 16, QLatin1Char('0'))
+                .toUpper()
+                .arg(qeLocText)
+                .arg(info.isProtected ? tr("Active") : tr("None")));
+        state->syncingUi = false;
+
+        refreshDecodedLabels();
+    };
+
+    auto setDialogBusy = [=](bool busy, const QString &busyText) {
+        state->requestInFlight = busy;
+        setOperationBusy(busy);
+        readBtn->setEnabled(!busy);
+        writeBtn->setEnabled(!busy);
+        clearWpBtn->setEnabled(!busy && state->hasRead);
+        qeCheck->setEnabled(!busy && state->hasRead && state->lastInfo.qeSupported);
+        if (busy && !busyText.isEmpty())
+        {
+            const ThemePalette &pal = ThemeManager::instance().palette();
+            statusLabel->setStyleSheet(QStringLiteral("color: %1;").arg(pal.textMuted.name()));
+            statusLabel->setText(busyText);
+        }
+    };
+
+    connect(sr1Edit, &QLineEdit::textChanged, &dlg, refreshDecodedLabels);
+    connect(sr2Edit, &QLineEdit::textChanged, &dlg, refreshDecodedLabels);
+    connect(sr3Edit, &QLineEdit::textChanged, &dlg, refreshDecodedLabels);
+
+    connect(qeCheck, &QCheckBox::toggled, &dlg, [&](bool checked) {
+        if (state->syncingUi || !state->hasRead || !state->lastInfo.qeSupported)
+        {
+            return;
+        }
+        if (state->lastInfo.qeInSr1Bit6)
+        {
+            uint8_t v1 = state->lastInfo.sr1;
+            (void)parseByteEdit(sr1Edit, v1);
+            v1 = checked ? static_cast<uint8_t>(v1 | 0x40U) : static_cast<uint8_t>(v1 & ~0x40U);
+            sr1Edit->setText(QStringLiteral("0x%1").arg(v1, 2, 16, QLatin1Char('0')).toUpper());
+            sr1WriteCheck->setChecked(true);
+        }
+        else if (state->lastInfo.sr2Valid)
+        {
+            uint8_t v2 = state->lastInfo.sr2;
+            (void)parseByteEdit(sr2Edit, v2);
+            v2 = checked ? static_cast<uint8_t>(v2 | 0x02U) : static_cast<uint8_t>(v2 & ~0x02U);
+            sr2Edit->setText(QStringLiteral("0x%1").arg(v2, 2, 16, QLatin1Char('0')).toUpper());
+            sr2WriteCheck->setChecked(true);
+        }
+    });
+
+    connect(clearWpBtn, &QPushButton::clicked, &dlg, [&]() {
+        if (!state->hasRead)
+        {
+            return;
+        }
+        uint8_t v1 = state->lastInfo.sr1;
+        (void)parseByteEdit(sr1Edit, v1);
+        const uint8_t mask = state->lastInfo.qeInSr1Bit6 ? 0xBCU : 0xFCU;
+        const uint8_t cleared1 = static_cast<uint8_t>(v1 & ~mask & 0xFCU);
+        if (cleared1 != (v1 & 0xFCU))
+        {
+            sr1Edit->setText(QStringLiteral("0x%1").arg(cleared1, 2, 16, QLatin1Char('0')).toUpper());
+            sr1WriteCheck->setChecked(true);
+        }
+        if (state->lastInfo.sr2Valid && !state->lastInfo.qeInSr1Bit6)
+        {
+            uint8_t v2 = state->lastInfo.sr2;
+            (void)parseByteEdit(sr2Edit, v2);
+            if ((v2 & 0x40U) != 0U)
+            {
+                const uint8_t cleared2 = static_cast<uint8_t>(v2 & ~0x40U);
+                sr2Edit->setText(
+                    QStringLiteral("0x%1").arg(cleared2, 2, 16, QLatin1Char('0')).toUpper());
+                sr2WriteCheck->setChecked(true);
+            }
+        }
+    });
+
+    auto formatRegHex = [&](uint8_t val, bool valid) {
+        return valid ? QStringLiteral("0x%1").arg(val, 2, 16, QLatin1Char('0')).toUpper()
+                     : tr("N/A");
+    };
+
+    auto &dm = DeviceManager::instance();
+    connect(&dm, &DeviceManager::flashStatusRegsReadFinished, &dlg,
+            [&](bool ok, const ProgrammerProtocol::SpiStatusRegInfo &info, const QString &message) {
+                setDialogBusy(false, QString());
+                const ThemePalette &pal = ThemeManager::instance().palette();
+                statusLabel->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;")
+                                               .arg(ok ? pal.success.name() : pal.danger.name()));
+                if (ok)
+                {
+                    applyReadInfo(info);
+                    clearWpBtn->setEnabled(true);
+                    statusLabel->setText(
+                        tr("Read OK: SR1=0x%1, SR2=%2, SR3=%3, QE=%4")
+                            .arg(info.sr1, 2, 16, QLatin1Char('0'))
+                            .toUpper()
+                            .arg(formatRegHex(info.sr2, info.sr2Valid),
+                                 formatRegHex(info.sr3, info.sr3Valid),
+                                 info.qeSupported ? QString::number(info.qeEnabled ? 1 : 0)
+                                                  : tr("N/A")));
+                }
+                else
+                {
+                    statusLabel->setText(message);
+                }
+            });
+
+    connect(&dm, &DeviceManager::flashStatusRegsWriteFinished, &dlg,
+            [&](bool ok, const ProgrammerProtocol::SpiStatusRegInfo &info, const QString &message) {
+                setDialogBusy(false, QString());
+                const ThemePalette &pal = ThemeManager::instance().palette();
+                statusLabel->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;")
+                                               .arg(ok ? pal.success.name() : pal.danger.name()));
+                if (info.sr1Valid)
+                {
+                    applyReadInfo(info);
+                }
+                if (ok)
+                {
+                    sr1WriteCheck->setChecked(false);
+                    sr2WriteCheck->setChecked(false);
+                    sr3WriteCheck->setChecked(false);
+                    statusLabel->setText(
+                        tr("Write OK (%1): SR1=0x%2, SR2=%3, SR3=%4, QE=%5")
+                            .arg(volatileCheck->isChecked() ? tr("volatile 0x50")
+                                                            : tr("non-volatile 0x06"))
+                            .arg(info.sr1, 2, 16, QLatin1Char('0'))
+                            .toUpper()
+                            .arg(formatRegHex(info.sr2, info.sr2Valid),
+                                 formatRegHex(info.sr3, info.sr3Valid),
+                                 info.qeSupported ? QString::number(info.qeEnabled ? 1 : 0)
+                                                  : tr("N/A")));
+                }
+                else
+                {
+                    statusLabel->setText(message);
+                }
+            });
+
+    connect(readBtn, &QPushButton::clicked, &dlg, [&]() {
+        setDialogBusy(true, tr("Reading SR1/SR2/SR3..."));
+        DeviceManager::instance().runFlashReadStatusRegs(chip, currentClockHz());
+    });
+
+    connect(writeBtn, &QPushButton::clicked, &dlg, [&]() {
+        const bool w1 = sr1WriteCheck->isChecked();
+        const bool w2 = sr2WriteCheck->isChecked();
+        const bool w3 = sr3WriteCheck->isChecked();
+        if (!w1 && !w2 && !w3)
+        {
+            QMessageBox::information(&dlg, tr("No Register Selected"),
+                                     tr("Check at least one register (SR1/SR2/SR3) or toggle QE first."));
+            return;
+        }
+        uint8_t v1 = 0U;
+        uint8_t v2 = 0U;
+        uint8_t v3 = 0U;
+        if ((w1 && !parseByteEdit(sr1Edit, v1)) || (w2 && !parseByteEdit(sr2Edit, v2)) ||
+            (w3 && !parseByteEdit(sr3Edit, v3)))
+        {
+            QMessageBox::warning(&dlg, tr("Invalid Value"),
+                                 tr("Please enter valid hex values between 0x00 and 0xFF."));
+            return;
+        }
+
+        if (w2 && (!state->hasRead || (v2 & 0x39U) != (state->lastInfo.sr2 & 0x39U)) &&
+            ((v2 & 0x39U) != 0U))
+        {
+            const uint8_t prevSr2 = state->hasRead ? state->lastInfo.sr2 : 0U;
+            const uint8_t newlySet = static_cast<uint8_t>((v2 & ~prevSr2) & 0x39U);
+            if (newlySet != 0U)
+            {
+                if (QMessageBox::warning(
+                        &dlg, tr("Confirm Lock Bits"),
+                        tr("SR2 bits SRP1/LB1..3 (0x%1) may permanently OTP-lock security or status registers. Continue?")
+                            .arg(v2, 2, 16, QLatin1Char('0'))
+                            .toUpper(),
+                        QMessageBox::Yes | QMessageBox::No,
+                        QMessageBox::No) != QMessageBox::Yes)
+                {
+                    return;
+                }
+            }
+        }
+
+        setDialogBusy(true, tr("Writing selected status register(s)..."));
+        DeviceManager::instance().runFlashWriteStatusRegs(
+            chip, currentClockHz(), w1, v1, w2, v2, w3, v3, volatileCheck->isChecked());
+    });
+
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    QTimer::singleShot(0, &dlg, [&]() {
+        setDialogBusy(true, tr("Reading SR1/SR2/SR3..."));
+        DeviceManager::instance().runFlashReadStatusRegs(chip, currentClockHz());
+    });
+
+    dlg.exec();
+    if (state->requestInFlight)
+    {
+        setOperationBusy(false);
+    }
+}
+
+void FlashPage::onSecurityClicked()
+{
+    const ChipEntry chip = currentChip();
+    if (!chip.isValid() || chip.category != ChipCategory::SpiFlash || m_globalLocked || m_flashOpRunning)
+    {
+        return;
+    }
+    setOperationBusy(true);
+    FlashSecurityDialog dlg(chip, currentClockHz(), this);
+    dlg.exec();
+    setOperationBusy(false);
+}
+
+void FlashPage::onBusDebugClicked()
+{
+    if (m_globalLocked || m_flashOpRunning)
+    {
+        return;
+    }
+    const auto mode = static_cast<PinoutMode>(m_busCombo->currentData().toInt());
+    setOperationBusy(true);
+    BusDebugDialog dlg(mode, currentClockHz(), this);
+    dlg.exec();
+    setOperationBusy(false);
+}
+
+void FlashPage::onDiffClicked()
+{
+    if (m_doc->isEmpty())
+    {
+        return;
+    }
+    FlashDiffDialog dlg(
+        m_doc->bytes(), m_bufferBaseAddr, m_lastChipReadData, m_lastChipReadBaseAddr,
+        [this](uint32_t physOffset) {
+            if (physOffset >= m_bufferBaseAddr &&
+                physOffset - m_bufferBaseAddr < m_doc->size())
+            {
+                m_hexEditor->selectRange(physOffset - m_bufferBaseAddr, 1U);
+                m_hexEditor->setFocus();
+            }
+        },
+        this);
+    dlg.exec();
+}
+
 void FlashPage::loadBufferFromFile(const QString &path)
 {
     if (path.isEmpty() || !QFileInfo(path).isFile() || m_globalLocked || m_flashOpRunning)
@@ -984,6 +1671,10 @@ void FlashPage::loadBufferFromFile(const QString &path)
 
     m_hasLoadedData = true;
     m_bufferBaseAddr = 0U;
+    recomputeDocChecksums();
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("flash"), path);
+    AppConfig::instance().addRecentFile(QStringLiteral("flash"), path);
+    rebuildRecentMenu();
     m_hexEditor->setBaseAddress(0U);
     m_hexEditor->refreshFromDocument();
     m_undoBtn->setEnabled(false);
@@ -1008,12 +1699,48 @@ void FlashPage::loadBufferFromFile(const QString &path)
     setLocked(m_globalLocked);
 }
 
+void FlashPage::rebuildRecentMenu()
+{
+    if (!m_recentMenu)
+    {
+        return;
+    }
+    m_recentMenu->clear();
+    const QStringList files = AppConfig::instance().recentFiles(QStringLiteral("flash"));
+    if (files.isEmpty())
+    {
+        QAction *emptyAct = m_recentMenu->addAction(tr("(No recent files)"));
+        emptyAct->setEnabled(false);
+        return;
+    }
+    for (const QString &f : files)
+    {
+        const QFileInfo fi(f);
+        QAction *act = m_recentMenu->addAction(QStringLiteral("%1  (%2)").arg(fi.fileName(), f));
+        act->setToolTip(f);
+        connect(act, &QAction::triggered, this, [this, f]() {
+            if (!QFileInfo::exists(f))
+            {
+                QMessageBox::warning(this, tr("File Missing"), tr("File does not exist:\n%1").arg(f));
+                return;
+            }
+            loadBufferFromFile(f);
+        });
+    }
+    m_recentMenu->addSeparator();
+    QAction *clearAct = m_recentMenu->addAction(tr("Clear Recent"));
+    connect(clearAct, &QAction::triggered, this, [this]() {
+        AppConfig::instance().clearRecentFiles(QStringLiteral("flash"));
+        rebuildRecentMenu();
+    });
+}
+
 void FlashPage::onLoadFileClicked()
 {
     const QString path = QFileDialog::getOpenFileName(
         this,
         tr("Load Firmware / EEPROM Image"),
-        QString(),
+        AppConfig::instance().lastDir(QStringLiteral("flash")),
         tr("Firmware & Image Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot);;"
            "Binary (*.bin);;"
            "Intel HEX (*.hex *.ihex *.ihx);;"
@@ -1032,11 +1759,15 @@ void FlashPage::onSaveFileClicked()
     {
         return;
     }
+    const QString initDir = AppConfig::instance().lastDir(QStringLiteral("flash"));
+    const QString defaultSave = initDir.isEmpty()
+                                    ? QStringLiteral("flash_dump.bin")
+                                    : QDir(initDir).filePath(QStringLiteral("flash_dump.bin"));
     QString selectedFilter;
     QString path = QFileDialog::getSaveFileName(
         this,
         tr("Save Buffer to File"),
-        QStringLiteral("flash_dump.bin"),
+        defaultSave,
         tr("Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;"
            "Motorola S19 (*.s19);;All Files (*.*)"),
         &selectedFilter);
@@ -1044,6 +1775,7 @@ void FlashPage::onSaveFileClicked()
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("flash"), path);
     if (QFileInfo(path).suffix().isEmpty())
     {
         if (selectedFilter.contains(QStringLiteral("(*.s19)")))
@@ -1083,7 +1815,7 @@ void FlashPage::onReadClicked()
 
     uint32_t startAddr = 0U;
     uint32_t readLen = 0U;
-    if (chip.category == ChipCategory::I2cEeprom && !m_i2cFullRangeCheck->isChecked())
+    if (!m_i2cFullRangeCheck->isChecked())
     {
         QString err;
         if (!parseI2cRange(chip, startAddr, readLen, err))
@@ -1136,7 +1868,8 @@ void FlashPage::onWriteClicked()
 
     uint32_t startAddr = 0U;
     QByteArray payload = m_doc->bytes();
-    if (chip.category == ChipCategory::I2cEeprom && !m_i2cFullRangeCheck->isChecked())
+    const bool partialRange = !m_i2cFullRangeCheck->isChecked();
+    if (partialRange)
     {
         uint32_t reqLen = 0U;
         QString err;
@@ -1150,6 +1883,31 @@ void FlashPage::onWriteClicked()
         {
             QMessageBox::warning(this, tr("Write Blocked"), err);
             return;
+        }
+        if (chip.category == ChipCategory::SpiFlash && chip.sectorSize > 0U &&
+            (startAddr % chip.sectorSize) != 0U)
+        {
+            const uint32_t secStart = (startAddr / chip.sectorSize) * chip.sectorSize;
+            const QString startHex =
+                QStringLiteral("%1").arg(startAddr, 4, 16, QLatin1Char('0')).toUpper();
+            const QString secStartHex =
+                QStringLiteral("%1").arg(secStart, 4, 16, QLatin1Char('0')).toUpper();
+            const QString prevEndHex =
+                QStringLiteral("%1").arg(startAddr - 1U, 4, 16, QLatin1Char('0')).toUpper();
+            const auto ans = QMessageBox::warning(
+                this,
+                tr("Unaligned Sector Write"),
+                tr("Start address 0x%1 is not aligned to %2-byte sector boundary (sector starts at 0x%3). "
+                   "Erasing the sector will reset bytes 0x%3..0x%4 to 0xFF. Continue?")
+                    .arg(startHex)
+                    .arg(chip.sectorSize)
+                    .arg(secStartHex, prevEndHex),
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::No);
+            if (ans != QMessageBox::Yes)
+            {
+                return;
+            }
         }
     }
 
@@ -1168,7 +1926,8 @@ void FlashPage::onWriteClicked()
     }
 
     const bool fullChipErase =
-        (chip.category == ChipCategory::SpiFlash) && m_autoEraseVerifyCheck->isChecked();
+        (chip.category == ChipCategory::SpiFlash) && !partialRange &&
+        m_autoEraseVerifyCheck->isChecked();
     setOperationBusy(true);
     m_progressBar->setValue(0);
     m_opResultLabel->clear();
@@ -1186,7 +1945,7 @@ void FlashPage::onVerifyClicked()
 
     uint32_t startAddr = 0U;
     QByteArray expected = m_doc->bytes();
-    if (chip.category == ChipCategory::I2cEeprom && !m_i2cFullRangeCheck->isChecked())
+    if (!m_i2cFullRangeCheck->isChecked())
     {
         uint32_t reqLen = 0U;
         QString err;
@@ -1364,6 +2123,7 @@ void FlashPage::onFillBlankClicked()
     {
         m_doc->fillAll(0xFFU);
     }
+    recomputeDocChecksums();
     m_hexEditor->setBaseAddress(0U);
     m_hexEditor->refreshFromDocument();
     setLocked(m_globalLocked);
@@ -1422,6 +2182,7 @@ void FlashPage::onFillSelectionClicked(uint32_t startOffset, uint32_t endOffset)
     }
 
     m_doc->fillRange(s, len, static_cast<uint8_t>(val));
+    recomputeDocChecksums();
     m_hexEditor->refreshFromDocument();
     setLocked(m_globalLocked);
 }
@@ -1441,19 +2202,44 @@ void FlashPage::onDiscardEditsClicked()
         return;
     }
     m_doc->revertAllModifications();
+    recomputeDocChecksums();
     m_hexEditor->refreshFromDocument();
     setLocked(m_globalLocked);
+}
+
+void FlashPage::recomputeDocChecksums()
+{
+    if (m_doc->isEmpty())
+    {
+        m_cachedDocCrc32 = 0U;
+        m_cachedDocSum32 = 0U;
+    }
+    else
+    {
+        const QByteArray &b = m_doc->bytes();
+        const auto *ptr = reinterpret_cast<const uint8_t *>(b.constData());
+        const size_t n = static_cast<size_t>(b.size());
+        m_cachedDocCrc32 = ProgrammerProtocol::calcIeeeCrc32(ptr, n);
+        m_cachedDocSum32 = ProgrammerProtocol::calcByteSum32(ptr, n);
+    }
+    updateHexStatusBar(m_hexEditor->cursorOffset(), m_doc->byteAt(m_hexEditor->cursorOffset()),
+                       m_doc->isModified(m_hexEditor->cursorOffset()));
 }
 
 void FlashPage::updateHexStatusBar(uint32_t offset, uint8_t value, bool modified)
 {
     const uint32_t physAddr = m_bufferBaseAddr + offset;
+    const QString addrHex = QStringLiteral("%1").arg(physAddr, 8, 16, QLatin1Char('0')).toUpper();
+    const QString valHex = QStringLiteral("%1").arg(value, 2, 16, QLatin1Char('0')).toUpper();
+    const QString crcHex =
+        QStringLiteral("%1").arg(m_cachedDocCrc32, 8, 16, QLatin1Char('0')).toUpper();
+    const QString sumHex =
+        QStringLiteral("%1").arg(m_cachedDocSum32, 8, 16, QLatin1Char('0')).toUpper();
     m_hexInfoLabel->setText(
-        QStringLiteral("Offset: 0x%1  |  Val: 0x%2%3  |  Size: %4  |  Modified: %5 B")
-            .arg(physAddr, 8, 16, QLatin1Char('0'))
-            .arg(value, 2, 16, QLatin1Char('0'))
-            .arg(modified ? QStringLiteral("*") : QString())
-            .arg(ChipEntry::formatCapacity(m_doc->size()))
+        QStringLiteral(
+            "Offset: 0x%1  |  Val: 0x%2%3  |  Size: %4  |  CRC32: 0x%5  |  Sum: 0x%6  |  Mod: %7 B")
+            .arg(addrHex, valHex, modified ? QStringLiteral("*") : QString(),
+                 ChipEntry::formatCapacity(m_doc->size()), crcHex, sumHex)
             .arg(m_doc->modifiedCount()));
 }
 

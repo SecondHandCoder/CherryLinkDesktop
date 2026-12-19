@@ -37,6 +37,7 @@ private:
 
     Language m_language = Language::ZhCn;
     std::unique_ptr<QTranslator> m_translator;
+    std::unique_ptr<QTranslator> m_fallbackTranslator;
 };
 
 } // namespace CherryLink

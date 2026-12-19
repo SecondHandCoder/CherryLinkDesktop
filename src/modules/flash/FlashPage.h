@@ -13,6 +13,7 @@ class QFrame;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QProgressBar;
 class QPushButton;
 
@@ -43,6 +44,10 @@ private slots:
     void onChipFilterChanged();
     void onModelChanged(int index);
     void onIdentifyClicked();
+    void onStatusRegClicked();
+    void onSecurityClicked();
+    void onBusDebugClicked();
+    void onDiffClicked();
     void onLoadFileClicked();
     void onSaveFileClicked();
     void onReadClicked();
@@ -60,9 +65,11 @@ private slots:
     void onEditModeToggled(bool enabled);
     void onFillSelectionClicked(uint32_t startOffset, uint32_t endOffset);
     void onDiscardEditsClicked();
+    void rebuildRecentMenu();
 
 private:
     void retranslateUi();
+    void restoreConfigState();
     void rebuildClockList(PinoutMode mode);
     void rebuildVendorList(PinoutMode mode);
     void rebuildModelList();
@@ -76,6 +83,7 @@ private:
     quint32 currentClockHz() const;
     void setOperationBusy(bool busy);
     void updateHexStatusBar(uint32_t offset, uint8_t value, bool modified);
+    void recomputeDocChecksums();
     void updateStatsText(double speedKBps, double elapsedSec, const QString &stageText = QString());
 
     ChipDatabase m_db;
@@ -85,8 +93,13 @@ private:
     bool m_flashOpRunning = false;
     bool m_globalLocked = false;
     bool m_hasLoadedData = false;
+    bool m_restoringConfig = false;
     uint32_t m_bufferBaseAddr = 0U;
     uint32_t m_pendingReadBaseAddr = 0U;
+    uint32_t m_cachedDocCrc32 = 0U;
+    uint32_t m_cachedDocSum32 = 0U;
+    QByteArray m_lastChipReadData;
+    uint32_t m_lastChipReadBaseAddr = 0U;
 
     QLabel *m_titleLabel = nullptr;
     QLabel *m_subtitleLabel = nullptr;
@@ -101,6 +114,9 @@ private:
     QLineEdit *m_chipFilterEdit = nullptr;
     QLabel *m_modelLabel = nullptr;
     QComboBox *m_modelCombo = nullptr;
+    QPushButton *m_busDebugBtn = nullptr;
+    QPushButton *m_securityBtn = nullptr;
+    QPushButton *m_statusRegBtn = nullptr;
     QPushButton *m_jedecBtn = nullptr;
 
     QFrame *m_i2cBanner = nullptr;
@@ -108,6 +124,8 @@ private:
 
     QFrame *m_i2cRangeBar = nullptr;
     QCheckBox *m_i2cFullRangeCheck = nullptr;
+    QLabel *m_i2cAddrLabel = nullptr;
+    QLineEdit *m_i2cAddrEdit = nullptr;
     QLabel *m_i2cStartAddrLabel = nullptr;
     QLineEdit *m_i2cStartAddrEdit = nullptr;
     QLabel *m_i2cLengthLabel = nullptr;
@@ -117,6 +135,8 @@ private:
 
     QFrame *m_editorCard = nullptr;
     QPushButton *m_loadBtn = nullptr;
+    QPushButton *m_recentBtn = nullptr;
+    QMenu *m_recentMenu = nullptr;
     QPushButton *m_saveBtn = nullptr;
     QPushButton *m_readBtn = nullptr;
     QPushButton *m_eraseBtn = nullptr;
@@ -138,6 +158,7 @@ private:
     QPushButton *m_fillSelBtn = nullptr;
     QPushButton *m_discardEditsBtn = nullptr;
     QPushButton *m_fillBtn = nullptr;
+    QPushButton *m_diffBtn = nullptr;
 
     QProgressBar *m_progressBar = nullptr;
     QLabel *m_statsLabel = nullptr;

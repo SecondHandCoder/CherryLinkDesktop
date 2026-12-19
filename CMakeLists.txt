@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(CherryLinkDesktop
-    VERSION 1.0.3
+    VERSION 1.0.4
     DESCRIPTION "Cross-platform CMSIS-DAP v2, Flash/EEPROM Programmer & Serial Tool"
     LANGUAGES CXX
 )
@@ -148,6 +148,10 @@ set(CHERRYLINK_SOURCES
     src/widgets/PinoutDiagramWidget.cpp
     src/modules/dap/DapSidecarClient.h
     src/modules/dap/DapSidecarClient.cpp
+    src/modules/dap/DapFirmwareMerger.h
+    src/modules/dap/DapFirmwareMerger.cpp
+    src/modules/dap/DapToolsDialogs.h
+    src/modules/dap/DapToolsDialogs.cpp
     src/modules/dap/DapPage.h
     src/modules/dap/DapPage.cpp
     src/modules/flash/ChipDatabase.h
@@ -158,7 +162,13 @@ set(CHERRYLINK_SOURCES
     src/modules/flash/HexEditorWidget.cpp
     src/modules/flash/FlashPage.h
     src/modules/flash/FlashPage.cpp
+    src/modules/flash/BusDebugDialog.h
+    src/modules/flash/BusDebugDialog.cpp
+    src/modules/flash/FlashToolsDialogs.h
+    src/modules/flash/FlashToolsDialogs.cpp
     src/modules/serial/SerialTypes.h
+    src/modules/serial/SerialProtocolHelpers.h
+    src/modules/serial/SerialProtocolHelpers.cpp
     src/modules/serial/SerialController.h
     src/modules/serial/SerialController.cpp
     src/modules/serial/SerialLogBuffer.h
@@ -169,6 +179,10 @@ set(CHERRYLINK_SOURCES
     src/modules/serial/Vt100Screen.cpp
     src/modules/serial/Vt100TerminalWidget.h
     src/modules/serial/Vt100TerminalWidget.cpp
+    src/modules/serial/SerialWaveformWidget.h
+    src/modules/serial/SerialWaveformWidget.cpp
+    src/modules/serial/SerialFileTransferDialog.h
+    src/modules/serial/SerialFileTransferDialog.cpp
     src/modules/serial/SerialPanel.h
     src/modules/serial/SerialPanel.cpp
     src/modules/upgrade/GithubReleaseClient.h
@@ -350,6 +364,8 @@ if(CHERRYLINK_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pro
     add_executable(CherryLinkSerialTests
         tests/test_serial.cpp
         src/modules/serial/SerialTypes.h
+        src/modules/serial/SerialProtocolHelpers.h
+        src/modules/serial/SerialProtocolHelpers.cpp
         src/modules/serial/SerialController.h
         src/modules/serial/SerialController.cpp
         src/modules/serial/SerialLogBuffer.h
@@ -402,8 +418,12 @@ if(CHERRYLINK_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pro
 
     add_executable(CherryLinkDapTests
         tests/test_dap.cpp
+        src/core/AppConfig.h
+        src/core/AppConfig.cpp
         src/core/AppLog.h
         src/core/AppLog.cpp
+        src/modules/dap/DapFirmwareMerger.h
+        src/modules/dap/DapFirmwareMerger.cpp
         src/modules/dap/DapSidecarClient.h
         src/modules/dap/DapSidecarClient.cpp
     )

@@ -12,6 +12,7 @@ class QFrame;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
@@ -60,6 +61,8 @@ private slots:
     void onReadFlashClicked();
     void onSaveReadoutClicked();
     void onResetRunClicked();
+    void onMultiFirmwareClicked();
+    void rebuildRecentMenu();
 
 private:
     struct TargetItem
@@ -100,6 +103,8 @@ private:
     bool m_dapOpRunning = false;
     bool m_pendingConnect = false;
     bool m_targetConnected = false;
+    bool m_restoringConfig = false;
+    QString m_pendingRestoreTarget;
     QString m_connectedTargetName;
     uint64_t m_connectedFlashStart = 0x08000000ULL;
     uint64_t m_connectedFlashSize = 0ULL;
@@ -130,6 +135,8 @@ private:
     QGroupBox *m_opsGroup = nullptr;
     QLineEdit *m_fwPathEdit = nullptr;
     QPushButton *m_browseFwBtn = nullptr;
+    QPushButton *m_recentFwBtn = nullptr;
+    QMenu *m_recentFwMenu = nullptr;
     QLabel *m_baseAddrLabel = nullptr;
     QLineEdit *m_baseAddrEdit = nullptr;
     QLabel *m_eraseModeLabel = nullptr;
@@ -142,6 +149,7 @@ private:
     QPushButton *m_verifyBtn = nullptr;
     QPushButton *m_readBtn = nullptr;
     QPushButton *m_resetRunBtn = nullptr;
+    QPushButton *m_multiFwBtn = nullptr;
     QProgressBar *m_progressBar = nullptr;
     QLabel *m_statusLabel = nullptr;
 

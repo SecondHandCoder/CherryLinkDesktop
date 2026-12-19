@@ -116,6 +116,64 @@
     <message><source>Binary File (*.bin);;All Files (*.*)</source><translation>二进制文件 (*.bin);;所有文件 (*.*)</translation></message>
     <message><source>Saved %1 bytes to %2</source><translation>已读取 %1 字节并保存至 %2</translation></message>
     <message><source>Target reset &amp; running.</source><translation>目标已复位并运行。</translation></message>
+    <message><source>Recent</source><translation>最近</translation></message>
+    <message><source>Multi-FW</source><translation>多固件</translation></message>
+    <message><source>(No recent files)</source><translation>(暂无最近文件)</translation></message>
+    <message><source>File Missing</source><translation>文件不存在</translation></message>
+    <message><source>File does not exist:
+%1</source><translation>文件不存在:
+%1</translation></message>
+    <message><source>Clear Recent</source><translation>清空最近记录</translation></message>
+    <message><source>Read Target Memory (Address &amp; Length)</source><translation>读取目标存储器（指定地址与长度）</translation></message>
+    <message><source>Presets:</source><translation>快捷预设:</translation></message>
+    <message><source>Main Flash</source><translation>主 Flash</translation></message>
+    <message><source>RAM</source><translation>RAM</translation></message>
+    <message><source>Start Address:</source><translation>起始地址:</translation></message>
+    <message><source>Length:</source><translation>读取长度:</translation></message>
+    <message><source>Bytes</source><translation>字节</translation></message>
+    <message><source>Export to file after reading</source><translation>读取完成后导出到文件</translation></message>
+    <message><source>Read Memory</source><translation>开始读取</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+    <message><source>Invalid start address (use decimal or 0x hex).</source><translation>起始地址无效（请使用十进制或 0x 十六进制）。</translation></message>
+    <message><source>Invalid length (must be &gt; 0).</source><translation>长度无效（必须大于 0）。</translation></message>
+    <message><source>Read length must be between 1 byte and 16 MB.</source><translation>读取长度必须在 1 字节至 16 MB 之间。</translation></message>
+    <message><source>Multi-Firmware Merge &amp; Program</source><translation>多固件合并与烧录</translation></message>
+    <message><source>Add Files...</source><translation>添加文件...</translation></message>
+    <message><source>Remove</source><translation>移除</translation></message>
+    <message><source>Up</source><translation>上移</translation></message>
+    <message><source>Down</source><translation>下移</translation></message>
+    <message><source>Export Merged...</source><translation>导出合并镜像...</translation></message>
+    <message><source>Use</source><translation>启用</translation></message>
+    <message><source>File Name</source><translation>文件名</translation></message>
+    <message><source>Format</source><translation>格式</translation></message>
+    <message><source>Base Addr / Segments</source><translation>基地址 / 地址段</translation></message>
+    <message><source>Size</source><translation>大小</translation></message>
+    <message><source>Status</source><translation>状态</translation></message>
+    <message><source>Load into Preview</source><translation>加载至预览区</translation></message>
+    <message><source>Program Merged</source><translation>一键合并烧写</translation></message>
+    <message><source>Close</source><translation>关闭</translation></message>
+    <message><source>File not found</source><translation>文件不存在</translation></message>
+    <message><source>Sidecar unavailable</source><translation>Sidecar 不可用</translation></message>
+    <message><source>Parsing ELF...</source><translation>正在解析 ELF...</translation></message>
+    <message><source>Failed to read parsed ELF preview</source><translation>读取 ELF 解析结果失败</translation></message>
+    <message><source>OK (%1 seg)</source><translation>就绪 (%1 段)</translation></message>
+    <message><source>Double-click to edit BIN base address (0x...)</source><translation>双击可编辑 BIN 基地址 (0x...)</translation></message>
+    <message><source>Add and enable 2 or more firmware files (or a single file) to merge.</source><translation>请添加并启用要合并的固件文件（支持多文件或单文件）。</translation></message>
+    <message><source>%1 enabled file(s) failed to load or are still parsing.</source><translation>有 %1 个已启用文件加载失败或仍在解析中。</translation></message>
+    <message><source>Address overlap detected (%1 conflict(s)): %2 vs %3 @ %4..%5</source><translation>检测到地址重叠（%1 处冲突）: %2 与 %3 @ %4..%5</translation></message>
+    <message><source>Ready: %1 file(s), %2 segment(s), %3 total — no address overlap.</source><translation>就绪: 共 %1 个文件、%2 个地址段、总计 %3 — 无地址重叠。</translation></message>
+    <message><source>Add Firmware Files to Merge</source><translation>添加待合并固件文件</translation></message>
+    <message><source>Firmware Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot *.elf *.axf *.out);;All Files (*.*)</source><translation>固件文件 (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot *.elf *.axf *.out);;所有文件 (*.*)</translation></message>
+    <message><source>Invalid Address</source><translation>地址无效</translation></message>
+    <message><source>Invalid BIN base address (expected 0x... or decimal).</source><translation>BIN 基地址无效（请输入 0x... 或十进制）。</translation></message>
+    <message><source>Export Merged Firmware</source><translation>导出合并固件</translation></message>
+    <message><source>Motorola S-Record (*.srec *.s19);;Intel HEX (*.hex);;All Files (*.*)</source><translation>Motorola S-Record (*.srec *.s19);;Intel HEX (*.hex);;所有文件 (*.*)</translation></message>
+    <message><source>Export Failed</source><translation>导出失败</translation></message>
+    <message><source>Export Complete</source><translation>导出完成</translation></message>
+    <message><source>Merged firmware saved to:
+%1</source><translation>合并后的固件已保存至:
+%1</translation></message>
+    <message><source>Merge Failed</source><translation>合并失败</translation></message>
 </context>
 <context>
     <name>CherryLink::DapSidecarClient</name>
@@ -171,6 +229,13 @@
     <message><source>Abort requested...</source><translation>正在请求中止...</translation></message>
     <message><source>Pattern not found</source><translation>未找到匹配内容</translation></message>
     <message><source>Speed: %1   |   Elapsed: %2 s</source><translation>传输速率: %1   |   耗时: %2 秒</translation></message>
+    <message><source>Recent</source><translation>最近</translation></message>
+    <message><source>(No recent files)</source><translation>(暂无最近文件)</translation></message>
+    <message><source>File Missing</source><translation>文件不存在</translation></message>
+    <message><source>File does not exist:
+%1</source><translation>文件不存在:
+%1</translation></message>
+    <message><source>Clear Recent</source><translation>清空最近记录</translation></message>
 </context>
 <context>
     <name>CherryLink::HexEditorWidget</name>
@@ -364,6 +429,131 @@
     <message><source>Warning: loaded buffer (%1 bytes) exceeds selected chip (%2) - write disabled</source><translation>警告：已加载数据（%1 字节）超出所选芯片容量（%2），已禁止写入</translation></message>
     <message><source>Write Blocked</source><translation>禁止写入</translation></message>
     <message><source>Loaded data (%1 bytes) exceeds %2 capacity (%3 bytes). Write is not allowed.</source><translation>已加载数据（%1 字节）超过 %2 的容量（%3 字节），禁止写入。</translation></message>
+    <message><source>Status Reg / QE</source><translation>状态寄存器 / QE</translation></message>
+    <message><source>Read/Write SPI Flash status registers (SR1/SR2/SR3) and toggle Quad Enable (QE) bit</source><translation>读取/修改 SPI Flash 状态寄存器 (SR1/SR2/SR3) 与 Quad 使能位 (QE)</translation></message>
+    <message><source>SPI Flash Status Registers &amp; QE Bit</source><translation>SPI Flash 状态寄存器与 QE 使能位</translation></message>
+    <message><source>Target: %1 (%2) — Reading live status registers...</source><translation>目标芯片: %1 (%2) — 正在读取实时状态寄存器...</translation></message>
+    <message><source>QE (Quad Enable)</source><translation>QE (4 线 Quad 使能位)</translation></message>
+    <message><source>Clear Write Protect (BP/CMP)</source><translation>一键清除写保护 (BP/CMP)</translation></message>
+    <message><source>SR1 (0x05/0x01)</source><translation>SR1 (读0x05/写0x01)</translation></message>
+    <message><source>SR2 (0x35/0x31)</source><translation>SR2 (读0x35/写0x31)</translation></message>
+    <message><source>SR3 (0x15/0x11)</source><translation>SR3 (读0x15/写0x11)</translation></message>
+    <message><source>Volatile write (0x50, lost on power cycle)</source><translation>易失写入 (0x50，掉电后失效；不勾则用 0x06 非易失写入)</translation></message>
+    <message><source>Note: Avoid setting SRP1 or OTP lock bits (LB1..3) unless permanent protection is intended.</source><translation>注意：除非明确需要永久保护，否则切勿勾选或置位 SRP1 / LB1..3 (OTP 锁定位)。</translation></message>
+    <message><source>Reading SR1/SR2/SR3...</source><translation>正在读取 SR1/SR2/SR3...</translation></message>
+    <message><source>Write Selected</source><translation>写入勾选项</translation></message>
+    <message><source>Close</source><translation>关闭</translation></message>
+    <message><source>Invalid hex (00-FF)</source><translation>十六进制无效 (00-FF)</translation></message>
+    <message><source>Not supported (0x35 -&gt; 0xFF)</source><translation>不支持 (0x35 返回 0xFF)</translation></message>
+    <message><source>Not supported (0x15 -&gt; 0xFF)</source><translation>不支持 (0x15 返回 0xFF)</translation></message>
+    <message><source>N/A (QER=%1)</source><translation>不支持 (QER=%1)</translation></message>
+    <message><source>SR1.bit6 (S6), QER=%1</source><translation>SR1.bit6 (S6), QER=%1</translation></message>
+    <message><source>SR2.bit1 (S9), QER=%1</source><translation>SR2.bit1 (S9), QER=%1</translation></message>
+    <message><source>JEDEC: 0x%1  |  QE Location: %2  |  Write Protect: %3</source><translation>JEDEC: 0x%1  |  QE 位置: %2  |  块写保护: %3</translation></message>
+    <message><source>Active</source><translation>已开启</translation></message>
+    <message><source>None</source><translation>未开启</translation></message>
+    <message><source>No Register Selected</source><translation>未勾选要写入的寄存器</translation></message>
+    <message><source>Check at least one register (SR1/SR2/SR3) or toggle QE first.</source><translation>请先勾选至少一个寄存器 (SR1/SR2/SR3)，或切换 QE 开关。</translation></message>
+    <message><source>Invalid Value</source><translation>数值无效</translation></message>
+    <message><source>Please enter valid hex values between 0x00 and 0xFF.</source><translation>请输入 0x00 ~ 0xFF 范围内的有效十六进制数值。</translation></message>
+    <message><source>Confirm Lock Bits</source><translation>确认写入锁定位</translation></message>
+    <message><source>SR2 bits SRP1/LB1..3 (0x%1) may permanently OTP-lock security or status registers. Continue?</source><translation>SR2 中的 SRP1/LB1..3 位 (0x%1) 可能会永久 OTP 锁死安全区或状态寄存器，确定继续写入吗？</translation></message>
+    <message><source>Writing selected status register(s)...</source><translation>正在写入所选状态寄存器...</translation></message>
+    <message><source>Read OK: SR1=0x%1, SR2=%2, SR3=%3, QE=%4</source><translation>读取成功: SR1=0x%1, SR2=%2, SR3=%3, QE=%4</translation></message>
+    <message><source>Write OK (%1): SR1=0x%2, SR2=%3, SR3=%4, QE=%5</source><translation>写入成功（%1）: SR1=0x%2, SR2=%3, SR3=%4, QE=%5</translation></message>
+    <message><source>volatile 0x50</source><translation>易失 0x50</translation></message>
+    <message><source>non-volatile 0x06</source><translation>非易失 0x06</translation></message>
+    <message><source>N/A</source><translation>不支持</translation></message>
+    <message><source>Status registers (SR1/SR2/SR3) &amp; QE are only supported on 25/SPI Flash</source><translation>状态寄存器 (SR1/SR2/SR3) 与 QE 仅支持 25/SPI Flash</translation></message>
+    <message><source>Bus Debug</source><translation>总线调试台</translation></message>
+    <message><source>Open raw SPI / I2C bus debug console (manual TX/RX, CS/RESET pins, I2C scan)</source><translation>打开通用 SPI / I2C 自由收发调试台（手动控制 CS/RESET、扫总线、存预设模板）</translation></message>
+    <message><source>UID / Security</source><translation>UID / 安全区</translation></message>
+    <message><source>Read 64-bit Unique ID (0x4B) and read/erase/program Security Registers #1..#3 (OTP)</source><translation>读取 64-bit UID (0x4B) 及读写擦 Security Registers #1..#3 (OTP 安全寄存器)</translation></message>
+    <message><source>Scan I2C Bus</source><translation>扫描 I2C 总线</translation></message>
+    <message><source>I2C Addr:</source><translation>I2C 地址:</translation></message>
+    <message><source>Diff</source><translation>差异对比</translation></message>
+    <message><source>Compare current buffer against a file or last chip readout</source><translation>对比当前缓冲区与外部文件或最近一次芯片回读数据</translation></message>
+    <message><source>Unaligned Sector Write</source><translation>非扇区对齐写入确认</translation></message>
+    <message><source>Start address 0x%1 is not aligned to %2-byte sector boundary (sector starts at 0x%3). Erasing the sector will reset bytes 0x%3..0x%4 to 0xFF. Continue?</source><translation>起始地址 0x%1 未对齐 %2 字节扇区边界（扇区起始 0x%3）。擦除该扇区会把 0x%3..0x%4 复位为 0xFF，确认继续吗？</translation></message>
+    <message><source>Generic SPI / I2C Bus Debug Console</source><translation>通用 SPI / I2C 自由收发调试台</translation></message>
+    <message><source>Bus:</source><translation>总线:</translation></message>
+    <message><source>Release Bus (Hi-Z)</source><translation>释放总线 (高阻 Hi-Z)</translation></message>
+    <message><source>Keep CS Low After Transfer</source><translation>传输后保持 CS 为低</translation></message>
+    <message><source>RESET Low</source><translation>拉低 RESET</translation></message>
+    <message><source>RESET High</source><translation>释放 RESET (高阻)</translation></message>
+    <message><source>CS Low</source><translation>拉低 CS#</translation></message>
+    <message><source>CS High</source><translation>拉高 CS#</translation></message>
+    <message><source>7-bit Addr (hex):</source><translation>7 位从机地址(Hex):</translation></message>
+    <message><source>Scan I2C Bus (0x08..0x77)</source><translation>扫描 I2C 总线 (0x08..0x77)</translation></message>
+    <message><source>Preset:</source><translation>常用模板:</translation></message>
+    <message><source>Save Preset...</source><translation>存为模板...</translation></message>
+    <message><source>Delete Preset</source><translation>删除模板</translation></message>
+    <message><source>TX Hex:</source><translation>发送 Hex:</translation></message>
+    <message><source>e.g. 9F or 03 00 00 00 (empty allowed for I2C read)</source><translation>例如 9F 或 03 00 00 00（纯 I2C 读取可留空）</translation></message>
+    <message><source>RX Bytes:</source><translation>读取字节数:</translation></message>
+    <message><source>Transfer</source><translation>发送 / 读取</translation></message>
+    <message><source>Ready (CN1 switches automatically on first transfer).</source><translation>就绪（首次发送时将自动切换 CN1 引脚为对应总线模式）。</translation></message>
+    <message><source>Clear Log</source><translation>清空日志</translation></message>
+    <message><source>Invalid Hex</source><translation>十六进制格式无效</translation></message>
+    <message><source>Empty Transfer</source><translation>空传输</translation></message>
+    <message><source>Enter TX bytes or set RX Bytes &gt; 0.</source><translation>请输入发送字节或将读取字节数设为大于 0。</translation></message>
+    <message><source>Invalid I2C Address</source><translation>I2C 地址无效</translation></message>
+    <message><source>Enter a valid 7-bit I2C hex address (0x03..0x77).</source><translation>请输入有效的 7 位十六进制 I2C 地址（0x03..0x77）。</translation></message>
+    <message><source>Save Bus Debug Preset</source><translation>保存总线调试模板</translation></message>
+    <message><source>Preset Name:</source><translation>模板名称:</translation></message>
+    <message><source>Built-in Preset</source><translation>内置模板不可删除</translation></message>
+    <message><source>Only custom saved presets can be deleted.</source><translation>仅支持删除用户自定义保存的模板。</translation></message>
+    <message><source>Bus released (CN1 Hi-Z).</source><translation>总线已释放（CN1 已恢复高阻态 Hi-Z）。</translation></message>
+    <message><source>-- Select Preset --</source><translation>-- 选择模板 --</translation></message>
+    <message><source>SPI: Read JEDEC ID (9F)</source><translation>SPI: 读 JEDEC ID (9F)</translation></message>
+    <message><source>SPI: Read SR1 (05)</source><translation>SPI: 读状态寄存器 SR1 (05)</translation></message>
+    <message><source>SPI: Read SFDP Header (5A)</source><translation>SPI: 读 SFDP 头 (5A)</translation></message>
+    <message><source>SPI: Read 64-bit UID (4B)</source><translation>SPI: 读 64-bit UID (4B)</translation></message>
+    <message><source>I2C: AT24C02 Read 16B @ 0x00</source><translation>I2C: AT24C02 读 16B @ 0x00</translation></message>
+    <message><source>I2C: AT24C64 Read 16B @ 0x0000</source><translation>I2C: AT24C64 读 16B @ 0x0000</translation></message>
+    <message><source>TX hex string must have an even number of hex digits.</source><translation>发送 Hex 字符必须为偶数位十六进制。</translation></message>
+    <message><source>TX hex string contains non-hex characters.</source><translation>发送文本包含非十六进制字符。</translation></message>
+    <message><source>TX payload exceeds 496-byte firmware packet limit.</source><translation>发送数据长度超过下位机单包 496 字节上限。</translation></message>
+    <message><source>Buffer / Chip Data Diff</source><translation>缓冲区与文件 / 芯片数据差异对比</translation></message>
+    <message><source>Load Compare File...</source><translation>加载对比文件...</translation></message>
+    <message><source>Use Last Chip Readout</source><translation>使用上次芯片回读</translation></message>
+    <message><source>Jump to Selected Offset</source><translation>跳转到选中偏移</translation></message>
+    <message><source>Select a compare file or use last chip readout.</source><translation>请选择对比文件或使用最近一次芯片回读数据。</translation></message>
+    <message><source>Offset</source><translation>偏移地址</translation></message>
+    <message><source>Buffer A</source><translation>当前缓冲区 A</translation></message>
+    <message><source>Compare B</source><translation>对比源 B</translation></message>
+    <message><source>Load Compare File</source><translation>加载对比文件</translation></message>
+    <message><source>Last Chip Readout</source><translation>上次芯片回读</translation></message>
+    <message><source>Buffer A: %1 B (CRC 0x%2)  |  %3: %4 B (CRC 0x%5)  |  Diff: %6 byte(s)%7</source><translation>缓冲区 A: %1 B (CRC 0x%2)  |  %3: %4 B (CRC 0x%5)  |  差异: %6 字节%7</translation></message>
+    <message><source> (showing first %1)</source><translation>（仅展示前 %1 处）</translation></message>
+    <message><source>SPI Flash UID &amp; Security Registers (OTP)</source><translation>SPI Flash 唯一 ID (UID) 与安全寄存器 (OTP)</translation></message>
+    <message><source>Target: %1 (%2) — 64-bit UID (0x4B) &amp; Security Registers #1..#3 (0x48)</source><translation>目标芯片: %1 (%2) — 64-bit UID (0x4B) 与安全寄存器 #1..#3 (0x48)</translation></message>
+    <message><source>Unique ID (0x4B):</source><translation>唯一 ID (0x4B):</translation></message>
+    <message><source>Copy UID</source><translation>复制 UID</translation></message>
+    <message><source>Register:</source><translation>安全寄存器:</translation></message>
+    <message><source>Load .bin...</source><translation>加载 .bin...</translation></message>
+    <message><source>Save .bin...</source><translation>导出 .bin...</translation></message>
+    <message><source>256-byte hex payload (up to 256 bytes)...</source><translation>256 字节十六进制内容（最多 256 字节）...</translation></message>
+    <message><source>Warning: Security Registers become permanently read-only once LB1..LB3 are locked in SR2.</source><translation>警告：一旦在 SR2 中将 LB1..LB3 置位锁死，对应安全寄存器将永久只读无法修改。</translation></message>
+    <message><source>Reading UID &amp; Security Registers...</source><translation>正在读取 UID 与安全寄存器...</translation></message>
+    <message><source>Erase Reg (0x44)</source><translation>擦除该区 (0x44)</translation></message>
+    <message><source>Program Reg (0x42)</source><translation>写入该区 (0x42)</translation></message>
+    <message><source>Load Security Register Data</source><translation>加载安全寄存器数据</translation></message>
+    <message><source>Save Security Register Data</source><translation>保存安全寄存器数据</translation></message>
+    <message><source>Binary File (*.bin);;All Files (*.*)</source><translation>二进制文件 (*.bin);;所有文件 (*.*)</translation></message>
+    <message><source>Read UID &amp; Security Registers #1..#3 OK.</source><translation>UID 与安全寄存器 #1..#3 读取成功。</translation></message>
+    <message><source>Re-reading Security Registers...</source><translation>正在回读确认安全寄存器...</translation></message>
+    <message><source>Confirm Erase Security Register</source><translation>确认擦除安全寄存器</translation></message>
+    <message><source>Erase Security Register #%1 (0x%2)? This cannot be undone if OTP is not locked.</source><translation>确认擦除安全寄存器 #%1 (0x%2) 吗？未锁定时此操作会清空该区内容，不可撤销。</translation></message>
+    <message><source>Erasing Security Register...</source><translation>正在擦除安全寄存器...</translation></message>
+    <message><source>Enter 1..256 hex bytes before programming.</source><translation>请先输入 1..256 个字节的十六进制内容后再写入。</translation></message>
+    <message><source>Confirm Program Security Register</source><translation>确认编程安全寄存器</translation></message>
+    <message><source>Program %1 byte(s) into Security Register #%2? Remember to erase (0x44) first if non-0xFF.</source><translation>确认向安全寄存器 #%2 写入 %1 字节吗？若原内容非全 0xFF，请先执行擦除 (0x44)。</translation></message>
+    <message><source>Programming Security Register...</source><translation>正在编程写入安全寄存器...</translation></message>
+    <message><source>Hex text must contain an even number of digits.</source><translation>十六进制文本位数必须为偶数。</translation></message>
+    <message><source>Hex text contains invalid characters.</source><translation>十六进制文本包含非法字符。</translation></message>
+    <message><source>Security register payload cannot exceed 256 bytes.</source><translation>安全寄存器单次写入不能超过 256 字节。</translation></message>
+    <message><source>UID &amp; Security Registers are only supported on 25/SPI Flash</source><translation>UID 与安全寄存器功能仅支持 25/SPI Flash</translation></message>
 </context>
 <context>
     <name>CherryLink::DapPage</name>
@@ -408,6 +598,69 @@
     <message><source>Stop Send</source><translation>停止发送</translation></message>
     <message><source>Timed send running (%1 ms)</source><translation>定时发送运行中（%1 ms）</translation></message>
     <message><source>Timed send stopped</source><translation>已停止定时发送</translation></message>
+    <message><source>Waveform Plotter</source><translation>波形绘图</translation></message>
+    <message><source>Quick Cmds</source><translation>快捷指令</translation></message>
+    <message><source>Auto Reconnect</source><translation>自动重连</translation></message>
+    <message><source>Cancel Reconnect</source><translation>取消重连</translation></message>
+    <message><source>Waiting for %1 to reconnect...</source><translation>等待 %1 重新连接...</translation></message>
+    <message><source>Reconnecting %1...</source><translation>正在重连 %1...</translation></message>
+    <message><source>Send File</source><translation>发送文件</translation></message>
+    <message><source>Open a serial port before starting file transfer.</source><translation>开始文件传输前请先打开串口。</translation></message>
+    <message><source>Export Waveform CSV</source><translation>导出波形 CSV</translation></message>
+    <message><source>CSV Files (*.csv);;All Files (*.*)</source><translation>CSV 文件 (*.csv);;所有文件 (*.*)</translation></message>
+    <message><source>Exported waveform CSV to %1</source><translation>已导出波形 CSV 至 %1</translation></message>
+    <message><source>Failed to export CSV: %1</source><translation>导出 CSV 失败: %1</translation></message>
+    <message><source>Protocol:</source><translation>协议:</translation></message>
+    <message><source>Window:</source><translation>窗口:</translation></message>
+    <message><source>Auto Y</source><translation>自动 Y 轴</translation></message>
+    <message><source>Export CSV</source><translation>导出 CSV</translation></message>
+    <message><source>Quick Commands</source><translation>快捷指令</translation></message>
+    <message><source>Name</source><translation>名称</translation></message>
+    <message><source>Payload</source><translation>发送内容</translation></message>
+    <message><source>Act</source><translation>操作</translation></message>
+    <message><source>Command name...</source><translation>指令名称...</translation></message>
+    <message><source>Text or hex bytes...</source><translation>文本或 HEX 字节...</translation></message>
+    <message><source>Add / Save</source><translation>添加 / 保存</translation></message>
+    <message><source>Delete</source><translation>删除</translation></message>
+    <message><source>No CRC</source><translation>无校验</translation></message>
+    <message><source>CRC16-Modbus LE</source><translation>CRC16-Modbus 低字节在前</translation></message>
+    <message><source>CRC16-Modbus BE</source><translation>CRC16-Modbus 高字节在前</translation></message>
+    <message><source>Sum8</source><translation>Sum8 累加和</translation></message>
+    <message><source>XOR8</source><translation>XOR8 异或校验</translation></message>
+    <message><source>Quick command payload is empty.</source><translation>快捷指令发送内容为空。</translation></message>
+    <message><source>No waveform samples to export.</source><translation>当前没有可导出的波形采样数据。</translation></message>
+    <message><source>Waiting for waveform data (FireWater: e.g. ch:1.2,3.4\n)...</source><translation>等待波形数据（FireWater 格式，例如: ch:1.2,3.4\n）...</translation></message>
+    <message><source>Waiting for waveform data (JustFloat: N floats + 00 00 80 7F tail)...</source><translation>等待波形数据（JustFloat 格式: N 个 float + 00 00 80 7F 帧尾）...</translation></message>
+    <message><source>Serial File Transfer (XMODEM / YMODEM)</source><translation>串口文件传输 (XMODEM / YMODEM)</translation></message>
+    <message><source>File:</source><translation>文件:</translation></message>
+    <message><source>Select firmware or data file to send...</source><translation>选择要发送的固件或数据文件...</translation></message>
+    <message><source>Browse...</source><translation>浏览...</translation></message>
+    <message><source>Block: 0 / 0   |   Retries: 0</source><translation>数据块: 0 / 0   |   重试: 0</translation></message>
+    <message><source>Put target receiver in XMODEM/YMODEM receive mode, then click Start.</source><translation>请先让下位机进入 XMODEM/YMODEM 接收模式，再点击开始传输。</translation></message>
+    <message><source>Start Transfer</source><translation>开始传输</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+    <message><source>Select File to Send</source><translation>选择要发送的文件</translation></message>
+    <message><source>Binary &amp; Firmware Files (*.bin *.hex *.s19 *.img *.txt);;All Files (*.*)</source><translation>二进制与固件文件 (*.bin *.hex *.s19 *.img *.txt);;所有文件 (*.*)</translation></message>
+    <message><source>Port Closed</source><translation>串口未打开</translation></message>
+    <message><source>File Error</source><translation>文件错误</translation></message>
+    <message><source>Cannot open selected file.</source><translation>无法打开所选文件。</translation></message>
+    <message><source>Selected file is empty.</source><translation>所选文件为空。</translation></message>
+    <message><source>Waiting for receiver handshake ('C' / NAK)...</source><translation>等待接收端握手字符 ('C' / NAK)...</translation></message>
+    <message><source>Transfer cancelled.</source><translation>传输已取消。</translation></message>
+    <message><source>Serial port closed during transfer.</source><translation>传输过程中串口已关闭。</translation></message>
+    <message><source>Block: %1 / %2   |   Retries: %3</source><translation>数据块: %1 / %2   |   重试: %3</translation></message>
+    <message><source>Transfer aborted by remote receiver (CAN).</source><translation>接收端中止了传输 (CAN)。</translation></message>
+    <message><source>Sending YMODEM header (%1)...</source><translation>正在发送 YMODEM 文件头 (%1)...</translation></message>
+    <message><source>Sending blocks...</source><translation>正在发送数据块...</translation></message>
+    <message><source>Receiver rejected YMODEM header after max retries.</source><translation>达到最大重试次数后接收端仍拒绝 YMODEM 文件头。</translation></message>
+    <message><source>Sending EOT...</source><translation>正在发送结束标志 EOT...</translation></message>
+    <message><source>Max retries exceeded on block %1.</source><translation>第 %1 块重试次数超过上限。</translation></message>
+    <message><source>Sent %1 (%2 bytes) successfully.</source><translation>成功发送 %1（%2 字节）。</translation></message>
+    <message><source>Receiver did not ACK EOT.</source><translation>接收端未确认 EOT 结束标志。</translation></message>
+    <message><source>Sent %1 (%2 bytes) via YMODEM successfully.</source><translation>已通过 YMODEM 成功发送 %1（%2 字节）。</translation></message>
+    <message><source>Timed out waiting for receiver handshake.</source><translation>等待接收端握手超时。</translation></message>
+    <message><source>Waiting for receiver handshake ('C' / NAK)... (%1/%2 s)</source><translation>等待接收端握手 ('C' / NAK)... (%1/%2 秒)</translation></message>
+    <message><source>Transfer timed out after max retries.</source><translation>达到最大重试次数，传输超时。</translation></message>
 </context>
 <context>
     <name>CherryLink::UpgradePage</name>
@@ -654,5 +907,16 @@ Close CherryLink Desktop now, incrementally replace the application executable (
     <message><source>PLAY_VP(0xA6, idx=%1) sent</source><translation>已发送 PLAY_VP(0xA6, 索引=%1)</translation></message>
     <message><source>EXE_VM(0xB0, idx=%1) sent</source><translation>已发送 EXE_VM(0xB0, 索引=%1)</translation></message>
     <message><source>Wrote CFG[0x%1] = %2</source><translation>已写入寄存器 CFG[0x%1] = %2</translation></message>
+    <message><source>Normalize (-6 dB)</source><translation>音量归一化 (-6 dB)</translation></message>
+    <message><source>Trim Silence</source><translation>静音裁剪</translation></message>
+    <message><source>Batch Process</source><translation>批量处理</translation></message>
+    <message><source>Trim Silence (All VPs)</source><translation>全部静音裁剪</translation></message>
+    <message><source>Normalize -6 dB (All VPs)</source><translation>全部音量归一化 (-6 dB)</translation></message>
+    <message><source>Trim + Normalize (All VPs)</source><translation>全部静音裁剪 + 归一化</translation></message>
+    <message><source>Re-encode failed for %1: %2</source><translation>%1 重编码失败: %2</translation></message>
+    <message><source>Select a Voice Prompt row first.</source><translation>请先选中一条语音提示 (VP)。</translation></message>
+    <message><source>Normalized %1 to -6 dBFS (gain %2 dB).</source><translation>已将 %1 归一化至 -6 dBFS（增益 %2 dB）。</translation></message>
+    <message><source>Trimmed %1 ms silence on %2.</source><translation>已裁剪 %2 首尾静音 %1 ms。</translation></message>
+    <message><source>Batch processed %1/%2 Voice Prompt(s) (trimmed %3 ms total).</source><translation>已批量处理 %1/%2 条语音提示（累计裁剪静音 %3 ms）。</translation></message>
 </context>
 </TS>

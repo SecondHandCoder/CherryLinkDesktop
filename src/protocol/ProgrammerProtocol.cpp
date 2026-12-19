@@ -175,6 +175,54 @@ uint32_t ProgrammerProtocol::calcConstantByteIeeeCrc32(uint32_t totalLen, uint8_
     return crc;
 }
 
+uint32_t ProgrammerProtocol::calcByteSum32(const uint8_t *data, size_t len)
+{
+    if (!data || len == 0U)
+    {
+        return 0U;
+    }
+    uint32_t sum = 0U;
+    for (size_t i = 0; i < len; ++i)
+    {
+        sum += static_cast<uint32_t>(data[i]);
+    }
+    return sum;
+}
+
+uint32_t ProgrammerProtocol::diffBuffers(const QByteArray &a, const QByteArray &b,
+                                           QVector<BufferDiffEntry> &entriesOut,
+                                           uint32_t maxEntries)
+{
+    entriesOut.clear();
+    const uint32_t nA = static_cast<uint32_t>(a.size());
+    const uint32_t nB = static_cast<uint32_t>(b.size());
+    const uint32_t maxLen = qMax(nA, nB);
+    uint32_t totalDiff = 0U;
+
+    for (uint32_t i = 0U; i < maxLen; ++i)
+    {
+        const bool va = (i < nA);
+        const bool vb = (i < nB);
+        const uint8_t ba = va ? static_cast<uint8_t>(a.at(static_cast<int>(i))) : 0U;
+        const uint8_t bb = vb ? static_cast<uint8_t>(b.at(static_cast<int>(i))) : 0U;
+        if (!va || !vb || ba != bb)
+        {
+            ++totalDiff;
+            if (static_cast<uint32_t>(entriesOut.size()) < maxEntries)
+            {
+                BufferDiffEntry e;
+                e.offset = i;
+                e.a = ba;
+                e.b = bb;
+                e.aValid = va;
+                e.bValid = vb;
+                entriesOut.push_back(e);
+            }
+        }
+    }
+    return totalDiff;
+}
+
 QByteArray ProgrammerProtocol::buildSetPinReq(uint8_t pinMask, uint8_t pinVal)
 {
     QByteArray req;
@@ -593,31 +641,80 @@ bool ProgrammerProtocol::spiReadStatusReg(UsbBulkTransport &transport, uint8_t c
     return true;
 }
 
-uint8_t ProgrammerProtocol::spiSr1ProtectMask(uint8_t manufacturerId)
+bool ProgrammerProtocol::spiHasQeInSr1Bit6(uint8_t manufacturerId, uint8_t sfdpQer)
 {
-    // Macronix (0xC2) and ISSI (0x9D) place QE at SR1 bit6 (0x40); preserve it.
-    if (manufacturerId == 0xC2U || manufacturerId == 0x9DU)
-    {
-        return 0xBCU;
-    }
-    // Winbond (0xEF), GigaDevice (0xC8), etc. place QE in SR2 bit1; SR1 bits [7:2] are protection bits.
-    return 0xFCU;
-}
-
-bool ProgrammerProtocol::isSpiStatusProtected(uint8_t manufacturerId, uint8_t sr1,
-                                              uint8_t sr2, bool sr2Valid)
-{
-    if ((sr1 & spiSr1ProtectMask(manufacturerId)) != 0U)
+    if (sfdpQer == 0x02U)
     {
         return true;
     }
-    if (sr2Valid && sr2 != 0xFFU && manufacturerId != 0xC2U && manufacturerId != 0x9DU &&
+    if (sfdpQer == 0xFFU)
+    {
+        // Without SFDP, fall back to vendor convention: Macronix (0xC2) and ISSI (0x9D) use SR1.bit6
+        return (manufacturerId == 0xC2U || manufacturerId == 0x9DU);
+    }
+    return false;
+}
+
+uint8_t ProgrammerProtocol::spiSr1ProtectMask(uint8_t manufacturerId, uint8_t sfdpQer)
+{
+    // Preserve SR1.bit6 (0x40) when QE resides there (e.g. GD25Q256C, Macronix, ISSI)
+    return spiHasQeInSr1Bit6(manufacturerId, sfdpQer) ? 0xBCU : 0xFCU;
+}
+
+bool ProgrammerProtocol::isSpiStatusProtected(uint8_t manufacturerId, uint8_t sr1,
+                                              uint8_t sr2, bool sr2Valid, uint8_t sfdpQer)
+{
+    if ((sr1 & spiSr1ProtectMask(manufacturerId, sfdpQer)) != 0U)
+    {
+        return true;
+    }
+    if (sr2Valid && sr2 != 0xFFU && !spiHasQeInSr1Bit6(manufacturerId, sfdpQer) &&
         (sr2 & 0x40U) != 0U)
     {
         // SR2.bit6 (CMP=1) inverts BP protection on Winbond/GigaDevice parts
         return true;
     }
     return false;
+}
+
+void ProgrammerProtocol::spiDecodeStatusInfo(uint32_t jedecId, uint8_t sfdpQer,
+                                               uint8_t sr1, bool sr1Valid,
+                                               uint8_t sr2, bool sr2Valid,
+                                               uint8_t sr3, bool sr3Valid,
+                                               SpiStatusRegInfo &out)
+{
+    out = SpiStatusRegInfo {};
+    out.jedecId = jedecId;
+    out.sfdpQer = sfdpQer;
+    out.sr1 = sr1;
+    out.sr2 = sr2;
+    out.sr3 = sr3;
+    out.sr1Valid = sr1Valid;
+    const bool sr2Usable = sr2Valid && (sr2 != 0xFFU);
+    out.sr2Valid = sr2Usable;
+    out.sr3Valid = sr3Valid && (sr3 != 0xFFU);
+
+    const uint8_t mfgId = static_cast<uint8_t>((jedecId >> 16) & 0xFFU);
+    out.qeInSr1Bit6 = spiHasQeInSr1Bit6(mfgId, sfdpQer);
+
+    if (sfdpQer == 0x00U || sfdpQer == 0x03U)
+    {
+        out.qeSupported = false;
+    }
+    else if (out.qeInSr1Bit6)
+    {
+        out.qeSupported = sr1Valid;
+    }
+    else
+    {
+        out.qeSupported = sr2Usable;
+    }
+
+    if (out.qeSupported)
+    {
+        out.qeEnabled = out.qeInSr1Bit6 ? ((sr1 & 0x40U) != 0U) : ((sr2 & 0x02U) != 0U);
+    }
+    out.isProtected = sr1Valid && isSpiStatusProtected(mfgId, sr1, sr2, sr2Usable, sfdpQer);
 }
 
 namespace
@@ -659,13 +756,335 @@ bool spiWaitWipReady(UsbBulkTransport &transport, int timeoutMs,
         QThread::msleep(1);
     }
 }
+
+bool sendSpiRegWrite1(UsbBulkTransport &transport, uint8_t enableCmd, uint8_t writeCmd,
+                      uint8_t val, bool volatileOnly, QString *errorOut)
+{
+    QByteArray rx;
+    if (!ProgrammerProtocol::spiXfer(transport, false, QByteArray(1, static_cast<char>(enableCmd)),
+                                     0, rx, errorOut))
+    {
+        return false;
+    }
+    QByteArray tx(2, '\0');
+    tx[0] = static_cast<char>(writeCmd);
+    tx[1] = static_cast<char>(val);
+    if (!ProgrammerProtocol::spiXfer(transport, false, tx, 0, rx, errorOut))
+    {
+        return false;
+    }
+    if (volatileOnly)
+    {
+        QThread::msleep(2);
+        return true;
+    }
+    return spiWaitWipReady(transport, 1000, nullptr, errorOut);
+}
+
+bool sendSpiRegWrite2(UsbBulkTransport &transport, uint8_t enableCmd, uint8_t v1, uint8_t v2,
+                      bool volatileOnly, QString *errorOut)
+{
+    QByteArray rx;
+    if (!ProgrammerProtocol::spiXfer(transport, false, QByteArray(1, static_cast<char>(enableCmd)),
+                                     0, rx, errorOut))
+    {
+        return false;
+    }
+    QByteArray tx(3, '\0');
+    tx[0] = static_cast<char>(0x01U);
+    tx[1] = static_cast<char>(v1);
+    tx[2] = static_cast<char>(v2);
+    if (!ProgrammerProtocol::spiXfer(transport, false, tx, 0, rx, errorOut))
+    {
+        return false;
+    }
+    if (volatileOnly)
+    {
+        QThread::msleep(2);
+        return true;
+    }
+    return spiWaitWipReady(transport, 1000, nullptr, errorOut);
+}
+
+bool preferTwoByteStatusWrite(bool sr2Supported, uint8_t sfdpQer, uint8_t sr2Ref, bool forceWhenUnknown)
+{
+    if (!sr2Supported)
+    {
+        return false;
+    }
+    if (sfdpQer == 0x01U || sfdpQer == 0x04U || sfdpQer == 0x05U)
+    {
+        return true;
+    }
+    return (sfdpQer == 0xFFU) && (forceWhenUnknown || sr2Ref != 0U);
+}
+
+bool restoreSr2Value(UsbBulkTransport &transport, uint8_t curSr1Masked, uint8_t expectedSr2)
+{
+    uint8_t cur = 0U;
+    if (sendSpiRegWrite1(transport, 0x06U, 0x31U, expectedSr2, false, nullptr) &&
+        ProgrammerProtocol::spiReadStatusReg(transport, 0x35U, cur, nullptr) &&
+        (cur & 0x02U) == (expectedSr2 & 0x02U))
+    {
+        return true;
+    }
+    if (sendSpiRegWrite2(transport, 0x06U, curSr1Masked, expectedSr2, false, nullptr) &&
+        ProgrammerProtocol::spiReadStatusReg(transport, 0x35U, cur, nullptr) &&
+        (cur & 0x02U) == (expectedSr2 & 0x02U))
+    {
+        return true;
+    }
+    if (sendSpiRegWrite1(transport, 0x50U, 0x31U, expectedSr2, true, nullptr) &&
+        ProgrammerProtocol::spiReadStatusReg(transport, 0x35U, cur, nullptr) &&
+        (cur & 0x02U) == (expectedSr2 & 0x02U))
+    {
+        return true;
+    }
+    return sendSpiRegWrite2(transport, 0x50U, curSr1Masked, expectedSr2, true, nullptr);
+}
 } // namespace
+
+bool ProgrammerProtocol::spiReadStatusAll(UsbBulkTransport &transport, SpiStatusRegInfo &infoOut,
+                                          QString *errorOut)
+{
+    infoOut = SpiStatusRegInfo {};
+
+    uint32_t jedecId = 0U;
+    (void)spiReadJedecId(transport, jedecId, nullptr);
+
+    SfdpInfo sfdp;
+    const uint8_t sfdpQer = spiReadSfdp(transport, sfdp, nullptr) && sfdp.valid ? sfdp.qer : 0xFFU;
+
+    uint8_t sr1 = 0U;
+    if (!spiWaitWipReady(transport, 1000, &sr1, errorOut))
+    {
+        return false;
+    }
+
+    uint8_t sr2 = 0U;
+    uint8_t sr3 = 0U;
+    const bool sr2Ok = spiReadStatusReg(transport, 0x35U, sr2, nullptr);
+    const bool sr3Ok = spiReadStatusReg(transport, 0x15U, sr3, nullptr);
+    spiDecodeStatusInfo(jedecId, sfdpQer, sr1, true, sr2, sr2Ok, sr3, sr3Ok, infoOut);
+    return true;
+}
+
+bool ProgrammerProtocol::spiWriteStatusRegs(UsbBulkTransport &transport,
+                                              uint8_t manufacturerId,
+                                              uint8_t sfdpQer,
+                                              bool writeSr1, uint8_t targetSr1,
+                                              bool writeSr2, uint8_t targetSr2,
+                                              bool writeSr3, uint8_t targetSr3,
+                                              bool volatileOnly,
+                                              SpiStatusRegInfo *readbackOut,
+                                              QString *errorOut)
+{
+    uint8_t curSr1 = 0U;
+    if (!spiWaitWipReady(transport, 1000, &curSr1, errorOut))
+    {
+        return false;
+    }
+
+    uint8_t curSr2 = 0U;
+    const bool curSr2Ok = spiReadStatusReg(transport, 0x35U, curSr2, nullptr);
+    uint8_t curSr3 = 0U;
+    (void)spiReadStatusReg(transport, 0x15U, curSr3, nullptr);
+
+    if (sfdpQer == 0xFFU)
+    {
+        SfdpInfo sfdp;
+        if (spiReadSfdp(transport, sfdp, nullptr) && sfdp.valid)
+        {
+            sfdpQer = sfdp.qer;
+        }
+    }
+
+    const bool qeInSr1 = spiHasQeInSr1Bit6(manufacturerId, sfdpQer);
+    const bool sr2Supported = curSr2Ok && (curSr2 != 0xFFU) && !qeInSr1;
+    const uint8_t effSr1 = static_cast<uint8_t>(targetSr1 & 0xFCU);
+    const uint8_t curSr1Masked = static_cast<uint8_t>(curSr1 & 0xFCU);
+    const uint8_t enableCmd = volatileOnly ? 0x50U : 0x06U;
+    const bool use2Byte01 = preferTwoByteStatusWrite(sr2Supported, sfdpQer, curSr2, writeSr2);
+
+    if (writeSr1 && writeSr2)
+    {
+        if (use2Byte01)
+        {
+            if (!sendSpiRegWrite2(transport, enableCmd, effSr1, targetSr2, volatileOnly, errorOut))
+            {
+                return false;
+            }
+            uint8_t sr1Now = 0U;
+            uint8_t sr2Now = 0U;
+            const bool r1 = spiReadStatusReg(transport, 0x05U, sr1Now, nullptr);
+            const bool r2 = spiReadStatusReg(transport, 0x35U, sr2Now, nullptr);
+            if (!r1 || ((sr1Now & 0xFCU) != effSr1) || !r2 ||
+                ((sr2Now & 0x7FU) != (targetSr2 & 0x7FU)))
+            {
+                if (!sendSpiRegWrite1(transport, enableCmd, 0x01U, effSr1, volatileOnly, errorOut) ||
+                    !sendSpiRegWrite1(transport, enableCmd, 0x31U, targetSr2, volatileOnly, errorOut))
+                {
+                    return false;
+                }
+            }
+        }
+        else
+        {
+            if (!sendSpiRegWrite1(transport, enableCmd, 0x01U, effSr1, volatileOnly, errorOut))
+            {
+                return false;
+            }
+            if (sr2Supported)
+            {
+                if (!sendSpiRegWrite1(transport, enableCmd, 0x31U, targetSr2, volatileOnly, errorOut))
+                {
+                    return false;
+                }
+                uint8_t sr2Now = 0U;
+                if (spiReadStatusReg(transport, 0x35U, sr2Now, nullptr) &&
+                    ((sr2Now & 0x7FU) != (targetSr2 & 0x7FU)))
+                {
+                    if (!sendSpiRegWrite2(transport, enableCmd, effSr1, targetSr2, volatileOnly, errorOut))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    else if (writeSr1)
+    {
+        if (use2Byte01)
+        {
+            if (!sendSpiRegWrite2(transport, enableCmd, effSr1, curSr2, volatileOnly, errorOut))
+            {
+                return false;
+            }
+            uint8_t sr1Now = 0U;
+            if (!spiReadStatusReg(transport, 0x05U, sr1Now, nullptr) ||
+                ((sr1Now & 0xFCU) != effSr1))
+            {
+                if (!sendSpiRegWrite1(transport, enableCmd, 0x01U, effSr1, volatileOnly, errorOut))
+                {
+                    return false;
+                }
+            }
+        }
+        else if (!sendSpiRegWrite1(transport, enableCmd, 0x01U, effSr1, volatileOnly, errorOut))
+        {
+            return false;
+        }
+
+        // Guard against 1-byte 0x01 clearing SR2.bit1 (QE) on legacy GD25Q parts
+        if (sr2Supported)
+        {
+            uint8_t sr2Now = 0U;
+            if (spiReadStatusReg(transport, 0x35U, sr2Now, nullptr) &&
+                ((sr2Now & 0x02U) != (curSr2 & 0x02U)))
+            {
+                (void)restoreSr2Value(transport, effSr1, curSr2);
+            }
+        }
+    }
+    else if (writeSr2)
+    {
+        const bool try2ByteFirst =
+            (sfdpQer == 0x01U || sfdpQer == 0x04U || sfdpQer == 0x05U);
+        if (try2ByteFirst)
+        {
+            if (!sendSpiRegWrite2(transport, enableCmd, curSr1Masked, targetSr2, volatileOnly, errorOut))
+            {
+                return false;
+            }
+            uint8_t sr2Now = 0U;
+            if (!spiReadStatusReg(transport, 0x35U, sr2Now, nullptr) ||
+                ((sr2Now & 0x7FU) != (targetSr2 & 0x7FU)))
+            {
+                if (!sendSpiRegWrite1(transport, enableCmd, 0x31U, targetSr2, volatileOnly, errorOut))
+                {
+                    return false;
+                }
+            }
+        }
+        else
+        {
+            if (!sendSpiRegWrite1(transport, enableCmd, 0x31U, targetSr2, volatileOnly, errorOut))
+            {
+                return false;
+            }
+            uint8_t sr2Now = 0U;
+            if (!spiReadStatusReg(transport, 0x35U, sr2Now, nullptr) ||
+                ((sr2Now & 0x7FU) != (targetSr2 & 0x7FU)))
+            {
+                if (!sendSpiRegWrite2(transport, enableCmd, curSr1Masked, targetSr2, volatileOnly, errorOut))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+
+    if (writeSr3)
+    {
+        if (!sendSpiRegWrite1(transport, enableCmd, 0x11U, targetSr3, volatileOnly, errorOut))
+        {
+            return false;
+        }
+    }
+
+    SpiStatusRegInfo rb;
+    if (!spiReadStatusAll(transport, rb, errorOut))
+    {
+        return false;
+    }
+    if (readbackOut)
+    {
+        *readbackOut = rb;
+    }
+
+    QStringList mismatches;
+    if (writeSr1 && ((rb.sr1 & 0xFCU) != effSr1))
+    {
+        mismatches.push_back(QStringLiteral("SR1 wrote 0x%1, read back 0x%2")
+                                 .arg(effSr1, 2, 16, QLatin1Char('0'))
+                                 .arg(rb.sr1, 2, 16, QLatin1Char('0'))
+                                 .toUpper());
+    }
+    if (writeSr2 && rb.sr2Valid && ((rb.sr2 & 0x7FU) != (targetSr2 & 0x7FU)))
+    {
+        mismatches.push_back(QStringLiteral("SR2 wrote 0x%1, read back 0x%2")
+                                 .arg(targetSr2, 2, 16, QLatin1Char('0'))
+                                 .arg(rb.sr2, 2, 16, QLatin1Char('0'))
+                                 .toUpper());
+    }
+    if (writeSr3 && rb.sr3Valid && (rb.sr3 != targetSr3))
+    {
+        mismatches.push_back(QStringLiteral("SR3 wrote 0x%1, read back 0x%2")
+                                 .arg(targetSr3, 2, 16, QLatin1Char('0'))
+                                 .arg(rb.sr3, 2, 16, QLatin1Char('0'))
+                                 .toUpper());
+    }
+
+    if (!mismatches.isEmpty())
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral(
+                            "Status register write did not stick (%1). "
+                            "Check WP# pin, SRP0/SRP1 protection, or OTP lock bits.")
+                            .arg(mismatches.join(QStringLiteral("; ")));
+        }
+        return false;
+    }
+    return true;
+}
 
 bool ProgrammerProtocol::spiUnlockProtection(UsbBulkTransport &transport,
                                              uint8_t manufacturerId,
                                              bool *wasProtectedOut,
                                              uint8_t *sr1BeforeOut,
                                              uint8_t *sr2BeforeOut,
+                                             uint8_t sfdpQer,
                                              QString *errorOut)
 {
     if (wasProtectedOut)
@@ -700,9 +1119,19 @@ bool ProgrammerProtocol::spiUnlockProtection(UsbBulkTransport &transport,
         *sr2BeforeOut = sr2Ok ? sr2 : 0U;
     }
 
-    const uint8_t protectMask = spiSr1ProtectMask(manufacturerId);
-    const bool sr2Supported =
-        sr2Ok && (sr2 != 0xFFU) && (manufacturerId != 0xC2U) && (manufacturerId != 0x9DU);
+    // Only pay the SFDP lookup cost when protection bits might be set (e.g. GD25Q256C SR1.bit6=QE)
+    if (sfdpQer == 0xFFU && (sr1 & 0xFCU) != 0U)
+    {
+        SfdpInfo sfdp;
+        if (spiReadSfdp(transport, sfdp, nullptr) && sfdp.valid)
+        {
+            sfdpQer = sfdp.qer;
+        }
+    }
+
+    const uint8_t protectMask = spiSr1ProtectMask(manufacturerId, sfdpQer);
+    const bool qeInSr1 = spiHasQeInSr1Bit6(manufacturerId, sfdpQer);
+    const bool sr2Supported = sr2Ok && (sr2 != 0xFFU) && !qeInSr1;
     const bool needCmpClear = sr2Supported && ((sr2 & 0x40U) != 0U);
     const bool needSr1Clear = (sr1 & protectMask) != 0U;
     const bool wpsActive = sr3Ok && (sr3 != 0xFFU) && ((sr3 & 0x04U) != 0U);
@@ -716,81 +1145,147 @@ bool ProgrammerProtocol::spiUnlockProtection(UsbBulkTransport &transport,
     auto sendSimpleCmd = [&](uint8_t opcode) -> bool {
         return spiXfer(transport, false, QByteArray(1, static_cast<char>(opcode)), 0, rx, errorOut);
     };
-    auto sendRegWrite1 = [&](uint8_t enableCmd, uint8_t writeCmd, uint8_t val) -> bool {
-        if (!sendSimpleCmd(enableCmd))
-        {
-            return false;
-        }
-        QByteArray tx(2, '\0');
-        tx[0] = static_cast<char>(writeCmd);
-        tx[1] = static_cast<char>(val);
-        return spiXfer(transport, false, tx, 0, rx, errorOut);
-    };
-    auto sendRegWrite2 = [&](uint8_t enableCmd, uint8_t v1, uint8_t v2) -> bool {
-        if (!sendSimpleCmd(enableCmd))
-        {
-            return false;
-        }
-        QByteArray tx(3, '\0');
-        tx[0] = static_cast<char>(0x01U);
-        tx[1] = static_cast<char>(v1);
-        tx[2] = static_cast<char>(v2);
-        return spiXfer(transport, false, tx, 0, rx, errorOut);
-    };
 
     const uint8_t targetSr1 = static_cast<uint8_t>(sr1 & ~protectMask & 0xFCU);
-    if (needSr1Clear)
+    const uint8_t targetSr2 = needCmpClear ? static_cast<uint8_t>(sr2 & ~0x40U) : sr2;
+    const bool use2Byte01 = preferTwoByteStatusWrite(sr2Supported, sfdpQer, targetSr2, needCmpClear);
+
+    auto tryClearProtection = [&](uint8_t enableCmd, bool volatileOnly) -> bool {
+        if (needSr1Clear && needCmpClear)
+        {
+            if (use2Byte01)
+            {
+                if (!sendSpiRegWrite2(transport, enableCmd, targetSr1, targetSr2, volatileOnly,
+                                      errorOut))
+                {
+                    return false;
+                }
+                uint8_t sr1Cur = 0U;
+                uint8_t sr2Cur = 0U;
+                const bool r1 = spiReadStatusReg(transport, 0x05U, sr1Cur, nullptr);
+                const bool r2 = spiReadStatusReg(transport, 0x35U, sr2Cur, nullptr);
+                if (!r1 || !r2 || isSpiStatusProtected(manufacturerId, sr1Cur, sr2Cur, true, sfdpQer))
+                {
+                    if (!sendSpiRegWrite1(transport, enableCmd, 0x01U, targetSr1, volatileOnly,
+                                          errorOut) ||
+                        !sendSpiRegWrite1(transport, enableCmd, 0x31U, targetSr2, volatileOnly,
+                                          errorOut))
+                    {
+                        return false;
+                    }
+                }
+            }
+            else
+            {
+                if (!sendSpiRegWrite1(transport, enableCmd, 0x01U, targetSr1, volatileOnly, errorOut) ||
+                    !sendSpiRegWrite1(transport, enableCmd, 0x31U, targetSr2, volatileOnly, errorOut))
+                {
+                    return false;
+                }
+                uint8_t sr1Cur = 0U;
+                uint8_t sr2Cur = 0U;
+                const bool r1 = spiReadStatusReg(transport, 0x05U, sr1Cur, nullptr);
+                const bool r2 = spiReadStatusReg(transport, 0x35U, sr2Cur, nullptr);
+                if (!r1 || !r2 || isSpiStatusProtected(manufacturerId, sr1Cur, sr2Cur, true, sfdpQer))
+                {
+                    if (!sendSpiRegWrite2(transport, enableCmd, targetSr1, targetSr2, volatileOnly,
+                                          errorOut))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        else if (needSr1Clear)
+        {
+            if (use2Byte01)
+            {
+                if (!sendSpiRegWrite2(transport, enableCmd, targetSr1, targetSr2, volatileOnly,
+                                      errorOut))
+                {
+                    return false;
+                }
+                uint8_t sr1Cur = 0U;
+                if (!spiReadStatusReg(transport, 0x05U, sr1Cur, nullptr) ||
+                    ((sr1Cur & protectMask) != 0U))
+                {
+                    if (!sendSpiRegWrite1(transport, enableCmd, 0x01U, targetSr1, volatileOnly,
+                                          errorOut))
+                    {
+                        return false;
+                    }
+                }
+            }
+            else if (!sendSpiRegWrite1(transport, enableCmd, 0x01U, targetSr1, volatileOnly, errorOut))
+            {
+                return false;
+            }
+        }
+        else if (needCmpClear)
+        {
+            if (sfdpQer == 0x01U || sfdpQer == 0x04U || sfdpQer == 0x05U)
+            {
+                if (!sendSpiRegWrite2(transport, enableCmd, targetSr1, targetSr2, volatileOnly,
+                                      errorOut))
+                {
+                    return false;
+                }
+                uint8_t sr2Cur = 0U;
+                if (!spiReadStatusReg(transport, 0x35U, sr2Cur, nullptr) || ((sr2Cur & 0x40U) != 0U))
+                {
+                    if (!sendSpiRegWrite1(transport, enableCmd, 0x31U, targetSr2, volatileOnly,
+                                          errorOut))
+                    {
+                        return false;
+                    }
+                }
+            }
+            else
+            {
+                if (!sendSpiRegWrite1(transport, enableCmd, 0x31U, targetSr2, volatileOnly, errorOut))
+                {
+                    return false;
+                }
+                uint8_t sr2Cur = 0U;
+                if (!spiReadStatusReg(transport, 0x35U, sr2Cur, nullptr) || ((sr2Cur & 0x40U) != 0U))
+                {
+                    if (!sendSpiRegWrite2(transport, enableCmd, targetSr1, targetSr2, volatileOnly,
+                                          errorOut))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    };
+
+    if (needSr1Clear || needCmpClear)
     {
-        if (!sendRegWrite1(0x06U, 0x01U, targetSr1))
+        if (!tryClearProtection(0x06U, false))
         {
             return false;
         }
         uint8_t sr1Cur = 0U;
-        if (!spiWaitWipReady(transport, 1000, &sr1Cur, errorOut))
-        {
-            return false;
-        }
-        if ((sr1Cur & protectMask) != 0U)
-        {
-            if (!sendRegWrite1(0x50U, 0x01U, targetSr1))
-            {
-                return false;
-            }
-            QThread::msleep(2);
-        }
-    }
-
-    if (needCmpClear)
-    {
-        const uint8_t targetSr2 = static_cast<uint8_t>(sr2 & ~0x40U);
-        if (!sendRegWrite1(0x06U, 0x31U, targetSr2))
-        {
-            return false;
-        }
-        if (!spiWaitWipReady(transport, 1000, nullptr, errorOut))
-        {
-            return false;
-        }
         uint8_t sr2Cur = 0U;
-        (void)spiReadStatusReg(transport, 0x35U, sr2Cur, nullptr);
-        if ((sr2Cur & 0x40U) != 0U)
+        (void)spiReadStatusReg(transport, 0x05U, sr1Cur, nullptr);
+        const bool sr2CurOk = sr2Supported && spiReadStatusReg(transport, 0x35U, sr2Cur, nullptr);
+        if (isSpiStatusProtected(manufacturerId, sr1Cur, sr2Cur, sr2CurOk, sfdpQer))
         {
-            if (!sendRegWrite2(0x06U, targetSr1, targetSr2))
+            if (!tryClearProtection(0x50U, true))
             {
                 return false;
             }
-            if (!spiWaitWipReady(transport, 1000, nullptr, errorOut))
+        }
+
+        // Preserve SR2.bit1 (QE) if clearing SR1 accidentally cleared SR2 on legacy parts
+        if (sr2Supported)
+        {
+            uint8_t sr2After = 0U;
+            if (spiReadStatusReg(transport, 0x35U, sr2After, nullptr) &&
+                ((sr2After & 0x02U) != (targetSr2 & 0x02U)))
             {
-                return false;
-            }
-            (void)spiReadStatusReg(transport, 0x35U, sr2Cur, nullptr);
-            if ((sr2Cur & 0x40U) != 0U)
-            {
-                if (!sendRegWrite1(0x50U, 0x31U, targetSr2))
-                {
-                    return false;
-                }
-                QThread::msleep(2);
+                (void)restoreSr2Value(transport, targetSr1, targetSr2);
             }
         }
     }
@@ -811,7 +1306,7 @@ bool ProgrammerProtocol::spiUnlockProtection(UsbBulkTransport &transport,
     uint8_t sr2Final = 0U;
     const bool sr2FinalOk =
         sr2Supported && spiReadStatusReg(transport, 0x35U, sr2Final, nullptr);
-    if (isSpiStatusProtected(manufacturerId, sr1Final, sr2Final, sr2FinalOk))
+    if (isSpiStatusProtected(manufacturerId, sr1Final, sr2Final, sr2FinalOk, sfdpQer))
     {
         if (errorOut)
         {
@@ -1025,6 +1520,11 @@ bool ProgrammerProtocol::parseSfdpTables(const QByteArray &headerAndParamHeaders
         {
             outInfo.pageSize = static_cast<uint16_t>(1U << pageExp);
         }
+    }
+    if (bfptData.size() >= 60)
+    {
+        const uint32_t dw14 = readU32Le(bfptData, 56);
+        outInfo.qer = static_cast<uint8_t>((dw14 >> 20) & 0x07U);
     }
 
     if (fourBaitData.size() >= 8)
@@ -1451,6 +1951,183 @@ bool ProgrammerProtocol::spiCrc32(UsbBulkTransport &transport, uint8_t readOp, u
     return true;
 }
 
+uint32_t ProgrammerProtocol::spiSecurityRegAddr(uint8_t regIndex)
+{
+    if (regIndex < 1U || regIndex > 3U)
+    {
+        return 0U;
+    }
+    return static_cast<uint32_t>(regIndex) << 12;
+}
+
+bool ProgrammerProtocol::spiReadUniqueId(UsbBulkTransport &transport, QByteArray &uidOut,
+                                         QString *errorOut)
+{
+    uidOut.clear();
+    if (!spiWaitWipReady(transport, 1000, nullptr, errorOut))
+    {
+        return false;
+    }
+    QByteArray tx(5, '\0');
+    tx[0] = static_cast<char>(0x4BU);
+    return spiXfer(transport, false, tx, 16, uidOut, errorOut);
+}
+
+bool ProgrammerProtocol::spiReadSecurityReg(UsbBulkTransport &transport, uint8_t regIndex,
+                                            uint16_t len, QByteArray &dataOut, QString *errorOut)
+{
+    dataOut.clear();
+    if (regIndex < 1U || regIndex > 3U || len == 0U || len > 256U)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Invalid security register index (%1) or length (%2)")
+                            .arg(regIndex)
+                            .arg(len);
+        }
+        return false;
+    }
+    if (!spiWaitWipReady(transport, 1000, nullptr, errorOut))
+    {
+        return false;
+    }
+    const uint32_t addr = spiSecurityRegAddr(regIndex);
+    QByteArray tx(5, '\0');
+    tx[0] = static_cast<char>(0x48U);
+    tx[1] = static_cast<char>((addr >> 16) & 0xFFU);
+    tx[2] = static_cast<char>((addr >> 8) & 0xFFU);
+    tx[3] = static_cast<char>(addr & 0xFFU);
+    tx[4] = static_cast<char>(0x00U); // 8 dummy clocks
+    return spiXfer(transport, false, tx, len, dataOut, errorOut);
+}
+
+bool ProgrammerProtocol::spiEraseSecurityReg(UsbBulkTransport &transport, uint8_t regIndex,
+                                             QString *errorOut)
+{
+    if (regIndex < 1U || regIndex > 3U)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Invalid security register index (%1)").arg(regIndex);
+        }
+        return false;
+    }
+    if (!spiWaitWipReady(transport, 1000, nullptr, errorOut))
+    {
+        return false;
+    }
+    QByteArray rx;
+    if (!spiXfer(transport, false, QByteArray(1, static_cast<char>(0x06U)), 0, rx, errorOut))
+    {
+        return false;
+    }
+    const uint32_t addr = spiSecurityRegAddr(regIndex);
+    QByteArray tx(4, '\0');
+    tx[0] = static_cast<char>(0x44U);
+    tx[1] = static_cast<char>((addr >> 16) & 0xFFU);
+    tx[2] = static_cast<char>((addr >> 8) & 0xFFU);
+    tx[3] = static_cast<char>(addr & 0xFFU);
+    if (!spiXfer(transport, false, tx, 0, rx, errorOut))
+    {
+        return false;
+    }
+    return spiWaitWipReady(transport, 2000, nullptr, errorOut);
+}
+
+bool ProgrammerProtocol::spiWriteSecurityReg(UsbBulkTransport &transport, uint8_t regIndex,
+                                             const QByteArray &data, QString *errorOut)
+{
+    if (regIndex < 1U || regIndex > 3U || data.isEmpty() || data.size() > 256)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Invalid security register index (%1) or size (%2)")
+                            .arg(regIndex)
+                            .arg(data.size());
+        }
+        return false;
+    }
+    if (!spiWaitWipReady(transport, 1000, nullptr, errorOut))
+    {
+        return false;
+    }
+    QByteArray rx;
+    if (!spiXfer(transport, false, QByteArray(1, static_cast<char>(0x06U)), 0, rx, errorOut))
+    {
+        return false;
+    }
+    const uint32_t addr = spiSecurityRegAddr(regIndex);
+    QByteArray tx;
+    tx.reserve(4 + data.size());
+    tx.append(static_cast<char>(0x42U));
+    tx.append(static_cast<char>((addr >> 16) & 0xFFU));
+    tx.append(static_cast<char>((addr >> 8) & 0xFFU));
+    tx.append(static_cast<char>(addr & 0xFFU));
+    tx.append(data);
+    if (!spiXfer(transport, false, tx, 0, rx, errorOut))
+    {
+        return false;
+    }
+    if (!spiWaitWipReady(transport, 2000, nullptr, errorOut))
+    {
+        return false;
+    }
+
+    QByteArray readback;
+    if (!spiReadSecurityReg(transport, regIndex, static_cast<uint16_t>(data.size()), readback,
+                            errorOut))
+    {
+        return false;
+    }
+    if (readback != data)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral(
+                "Security Register #%1 verify mismatch after program. "
+                "The register may be OTP-locked (LB1..LB3) or require erase (0x44) before writing.")
+                            .arg(regIndex);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ProgrammerProtocol::i2cXfer(UsbBulkTransport &transport, uint8_t dev7b,
+                                 const QByteArray &txData, uint16_t rxLen,
+                                 QByteArray &rxOut, QString *errorOut)
+{
+    rxOut.clear();
+    if (txData.size() > 496 || rxLen > 496U)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("I2C transfer length exceeds 496-byte firmware limit");
+        }
+        return false;
+    }
+    QByteArray resp;
+    if (!transport.transferPacket(buildI2cXferReq(dev7b, txData, rxLen), resp, 2000, errorOut))
+    {
+        return false;
+    }
+    if (!checkProgReplyHeader(resp, SubI2cXfer, 5, errorOut))
+    {
+        return false;
+    }
+    const uint16_t actualLen = readU16Le(resp, 3);
+    if (resp.size() < 5 + actualLen)
+    {
+        if (errorOut)
+        {
+            *errorOut = QStringLiteral("Truncated I2C_XFER payload");
+        }
+        return false;
+    }
+    rxOut = resp.mid(5, actualLen);
+    return true;
+}
+
 bool ProgrammerProtocol::i2cProbe(UsbBulkTransport &transport, uint8_t dev7b, bool &ackedOut,
                                   QString *errorOut)
 {
@@ -1484,6 +2161,25 @@ bool ProgrammerProtocol::i2cProbe(UsbBulkTransport &transport, uint8_t dev7b, bo
         *errorOut = statusToString(st);
     }
     return false;
+}
+
+bool ProgrammerProtocol::i2cScanBus(UsbBulkTransport &transport, QVector<uint8_t> &ackedAddrsOut,
+                                    QString *errorOut)
+{
+    ackedAddrsOut.clear();
+    for (uint8_t addr = 0x08U; addr <= 0x77U; ++addr)
+    {
+        bool acked = false;
+        if (!i2cProbe(transport, addr, acked, errorOut))
+        {
+            return false;
+        }
+        if (acked)
+        {
+            ackedAddrsOut.push_back(addr);
+        }
+    }
+    return true;
 }
 
 bool ProgrammerProtocol::i2cReadRange(UsbBulkTransport &transport, uint8_t dev7b, uint8_t addrBytes,
@@ -1861,6 +2557,23 @@ bool ProgrammerProtocol::isdSimpleCmd(UsbBulkTransport &transport, uint8_t cmd, 
     return isdXfer(transport, waitRdy ? IsdFlagWaitRdy : IsdFlagNone, tx, rx, nullptr, errorOut);
 }
 
+bool ProgrammerProtocol::isdStopAndWaitIdle(UsbBulkTransport &transport, uint32_t timeoutMs,
+                                            QString *errorOut)
+{
+    if (!isdSimpleCmd(transport, 0x2AU, false, errorOut))
+    {
+        return false;
+    }
+    uint8_t st = 0U;
+    if (!isdWaitStatus(transport, 0x0FU, 0x00U, timeoutMs, &st, 0x40U, errorOut))
+    {
+        return false;
+    }
+    uint8_t intr = 0U;
+    (void)isdReadInt(transport, st, intr, nullptr);
+    return true;
+}
+
 bool ProgrammerProtocol::isdPowerUpAndInit(UsbBulkTransport &transport, bool useHardwareRdy,
                                            QString *errorOut)
 {
@@ -1927,7 +2640,13 @@ bool ProgrammerProtocol::isdReadId(UsbBulkTransport &transport, IsdChipId &idOut
 
     // ISD2360 family: 256 KB (64 x 4KB sectors) default; larger/smaller variants mapped by DevID
     idOut.flashSizeBytes = 256U * 1024U;
-    if (idOut.devId == 0x11U)
+    if (idOut.partId == 0x05U && idOut.manId == 0xEFU && idOut.memType == 0x20U &&
+        idOut.devId == 0x60U)
+    {
+        idOut.flashSizeBytes = 256U * 1024U;
+        idOut.modelName = QStringLiteral("ISD2360 (256 KB)");
+    }
+    else if (idOut.devId == 0x11U)
     {
         idOut.flashSizeBytes = 128U * 1024U;
         idOut.modelName = QStringLiteral("ISD2360-1M (128 KB)");
@@ -1961,13 +2680,18 @@ bool ProgrammerProtocol::isdReadId(UsbBulkTransport &transport, IsdChipId &idOut
 bool ProgrammerProtocol::isdChipErase(UsbBulkTransport &transport, uint32_t timeoutMs,
                                       QString *errorOut)
 {
+    if (!isdStopAndWaitIdle(transport, 1000U, errorOut))
+    {
+        return false;
+    }
     QByteArray rx;
     const QByteArray tx = QByteArray::fromRawData("\x26\x01", 2);
     if (!isdXfer(transport, IsdFlagNone, tx, rx, nullptr, errorOut))
     {
         return false;
     }
-    if (!isdWaitStatus(transport, 0x01U, 0x00U, timeoutMs, nullptr, 0x40U, errorOut))
+    QThread::msleep(5);
+    if (!isdWaitStatus(transport, 0x41U, 0x40U, timeoutMs, nullptr, 0x40U, errorOut))
     {
         return false;
     }
@@ -2054,6 +2778,45 @@ bool ProgrammerProtocol::isdWriteCfgReg(UsbBulkTransport &transport, uint8_t reg
     tx.append(vals);
     QByteArray rx;
     return isdXfer(transport, waitRdy ? IsdFlagWaitRdy : IsdFlagNone, tx, rx, nullptr, errorOut);
+}
+
+bool ProgrammerProtocol::isdEnableRdyPin(UsbBulkTransport &transport, QString *errorOut)
+{
+    uint8_t st = 0U;
+    uint8_t intr = 0U;
+    (void)isdReadInt(transport, st, intr, nullptr);
+
+    QByteArray af1Bytes;
+    QByteArray af0Bytes;
+    if (!isdReadCfgReg(transport, 0x1EU, 1U, af1Bytes, false, errorOut) ||
+        !isdReadCfgReg(transport, 0x1FU, 1U, af0Bytes, false, errorOut))
+    {
+        return false;
+    }
+
+    const uint8_t origAf1 = static_cast<uint8_t>(static_cast<uint8_t>(af1Bytes[0]) & 0x3FU);
+    const uint8_t origAf0 = static_cast<uint8_t>(static_cast<uint8_t>(af0Bytes[0]) & 0x3FU);
+    const uint8_t newAf1 = static_cast<uint8_t>(origAf1 & ~0x10U);
+    const uint8_t newAf0 = static_cast<uint8_t>(origAf0 | 0x10U);
+
+    if (newAf1 != origAf1)
+    {
+        const QByteArray val(1, static_cast<char>(newAf1));
+        if (!isdWriteCfgReg(transport, 0x1EU, val, false, errorOut))
+        {
+            return false;
+        }
+    }
+    if (newAf0 != origAf0)
+    {
+        const QByteArray val(1, static_cast<char>(newAf0));
+        if (!isdWriteCfgReg(transport, 0x1FU, val, false, errorOut))
+        {
+            return false;
+        }
+    }
+    (void)isdReadInt(transport, st, intr, nullptr);
+    return true;
 }
 
 bool ProgrammerProtocol::isdPlayVp(UsbBulkTransport &transport, uint16_t vpIndex, bool waitRdy,

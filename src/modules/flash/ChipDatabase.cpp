@@ -37,8 +37,21 @@ uint32_t parseHexU24(const QString &hex)
     return ok ? (v & 0xFFFFFFU) : 0U;
 }
 
-uint32_t decodeJedecCapacityBytes(uint8_t capCode)
+bool isSpansionLegacyFlSeries(uint32_t jedecId)
 {
+    const uint8_t mfg = static_cast<uint8_t>((jedecId >> 16) & 0xFFU);
+    const uint8_t memType = static_cast<uint8_t>((jedecId >> 8) & 0xFFU);
+    const uint8_t capCode = static_cast<uint8_t>(jedecId & 0xFFU);
+    return (mfg == 0x01U && memType == 0x02U && capCode >= 0x12U && capCode <= 0x16U);
+}
+
+uint32_t decodeJedecCapacityBytes(uint32_t jedecId)
+{
+    const uint8_t capCode = static_cast<uint8_t>(jedecId & 0xFFU);
+    if (isSpansionLegacyFlSeries(jedecId))
+    {
+        return (1U << (capCode + 1U));
+    }
     if (capCode >= 0x10U && capCode <= 0x19U)
     {
         return (1U << capCode);
@@ -365,7 +378,7 @@ QString ChipDatabase::vendorNameFromJedecId(uint32_t jedecId)
     case 0x9DU:
         return QStringLiteral("ISSI");
     case 0x01U:
-        return QStringLiteral("Infineon");
+        return QStringLiteral("Spansion/Infineon");
     case 0xBFU:
         return QStringLiteral("Microchip/SST");
     case 0xA1U:
@@ -457,10 +470,10 @@ std::optional<ChipEntry> ChipDatabase::synthesizeSpiChip(uint32_t jedecId,
         return *dbMatch;
     }
 
-    const uint8_t capCode = static_cast<uint8_t>(maskedId & 0xFFU);
-    const uint32_t decodedCap = decodeJedecCapacityBytes(capCode);
+    const uint32_t decodedCap = decodeJedecCapacityBytes(maskedId);
     if (decodedCap > 0U)
     {
+        const bool legacyFl = isSpansionLegacyFlSeries(maskedId);
         ChipEntry c;
         c.category = ChipCategory::SpiFlash;
         c.vendor = vendorNameFromJedecId(maskedId);
@@ -469,13 +482,13 @@ std::optional<ChipEntry> ChipDatabase::synthesizeSpiChip(uint32_t jedecId,
         c.jedecIdHex = jedecHex;
         c.capacityBytes = decodedCap;
         c.pageSize = 256U;
-        c.sectorSize = 4096U;
+        c.sectorSize = legacyFl ? 65536U : 4096U;
         c.blockSize = 65536U;
         c.fourByteMode = (c.capacityBytes > 16U * 1024U * 1024U);
         c.addrBytes = c.fourByteMode ? 4U : 3U;
         c.readOp = c.fourByteMode ? 0x13U : 0x03U;
         c.progOp = c.fourByteMode ? 0x12U : 0x02U;
-        c.sectorEraseOp = c.fourByteMode ? 0x21U : 0x20U;
+        c.sectorEraseOp = legacyFl ? 0xD8U : (c.fourByteMode ? 0x21U : 0x20U);
         c.blockEraseOp = c.fourByteMode ? 0xDCU : 0xD8U;
         c.chipEraseOp = 0xC7U;
         c.wipTimeoutMs =

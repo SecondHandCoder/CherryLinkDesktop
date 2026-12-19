@@ -1,14 +1,18 @@
 #include "modules/dap/DapPage.h"
 
 #include "app/ThemeManager.h"
+#include "core/AppConfig.h"
 #include "core/AppLog.h"
 #include "core/DeviceManager.h"
+#include "modules/dap/DapFirmwareMerger.h"
 #include "modules/dap/DapSidecarClient.h"
+#include "modules/dap/DapToolsDialogs.h"
 #include "modules/flash/ChipDatabase.h"
 #include "modules/flash/HexDocument.h"
 #include "modules/flash/HexEditorWidget.h"
 #include "widgets/PinoutDiagramWidget.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
@@ -27,6 +31,7 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
@@ -176,6 +181,10 @@ DapPage::DapPage(QWidget *parent)
     m_fwPathEdit = new QLineEdit(m_opsGroup);
     m_fwPathEdit->setReadOnly(true);
     m_browseFwBtn = new QPushButton(m_opsGroup);
+    m_recentFwBtn = new QPushButton(m_opsGroup);
+    m_recentFwBtn->setProperty("variant", QStringLiteral("ghost"));
+    m_recentFwMenu = new QMenu(this);
+    m_recentFwBtn->setMenu(m_recentFwMenu);
     m_baseAddrLabel = new QLabel(m_opsGroup);
     m_baseAddrEdit = new QLineEdit(QStringLiteral("0x08000000"), m_opsGroup);
     m_baseAddrEdit->setMaximumWidth(105);
@@ -186,6 +195,7 @@ DapPage::DapPage(QWidget *parent)
 
     fileRow->addWidget(m_fwPathEdit, 1);
     fileRow->addWidget(m_browseFwBtn);
+    fileRow->addWidget(m_recentFwBtn);
     fileRow->addWidget(m_baseAddrLabel);
     fileRow->addWidget(m_baseAddrEdit);
     fileRow->addWidget(m_eraseModeLabel);
@@ -201,6 +211,8 @@ DapPage::DapPage(QWidget *parent)
     m_verifyBtn = new QPushButton(m_opsGroup);
     m_readBtn = new QPushButton(m_opsGroup);
     m_resetRunBtn = new QPushButton(m_opsGroup);
+    m_multiFwBtn = new QPushButton(m_opsGroup);
+    m_multiFwBtn->setProperty("variant", QStringLiteral("ghost"));
     m_verifyAfterCheck = new QCheckBox(m_opsGroup);
     m_verifyAfterCheck->setChecked(true);
     m_resetAfterCheck = new QCheckBox(m_opsGroup);
@@ -212,6 +224,7 @@ DapPage::DapPage(QWidget *parent)
     btnGrid->addWidget(m_verifyBtn);
     btnGrid->addWidget(m_readBtn);
     btnGrid->addWidget(m_resetRunBtn);
+    btnGrid->addWidget(m_multiFwBtn);
     btnGrid->addStretch(1);
     btnGrid->addWidget(m_verifyAfterCheck);
     btnGrid->addWidget(m_resetAfterCheck);
@@ -306,11 +319,48 @@ DapPage::DapPage(QWidget *parent)
     outerLayout->addWidget(m_pinoutWidget, 0);
 
     // Signal wiring
-    connect(m_ifaceCombo,
-            qOverload<int>(&QComboBox::currentIndexChanged),
-            this,
-            &DapPage::updatePinoutFromSelection);
+    connect(m_ifaceCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        updatePinoutFromSelection();
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setDapInterface(m_ifaceCombo->currentData().toInt());
+        }
+    });
+    connect(m_clockCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setDapClockKhz(selectedSpeedKhz());
+        }
+    });
+    connect(m_resetCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setDapResetMode(idx);
+        }
+    });
+    connect(m_eraseModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setDapEraseMode(idx);
+        }
+    });
+    connect(m_verifyAfterCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setDapVerifyAfter(checked);
+        }
+    });
+    connect(m_resetAfterCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setDapResetAfter(checked);
+        }
+    });
     connect(m_chipSearchEdit, &QLineEdit::textChanged, this, [this]() {
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setDapLastSearch(m_chipSearchEdit->text());
+        }
         m_searchDebounce->start();
     });
     connect(m_searchDebounce, &QTimer::timeout, this, [this]() {
@@ -335,6 +385,7 @@ DapPage::DapPage(QWidget *parent)
     connect(m_readBtn, &QPushButton::clicked, this, &DapPage::onReadFlashClicked);
     connect(m_saveReadoutBtn, &QPushButton::clicked, this, &DapPage::onSaveReadoutClicked);
     connect(m_resetRunBtn, &QPushButton::clicked, this, &DapPage::onResetRunClicked);
+    connect(m_multiFwBtn, &QPushButton::clicked, this, &DapPage::onMultiFirmwareClicked);
 
     connect(m_sidecar, &DapSidecarClient::progressReceived, this,
             [this](quint64, const QString &, int percent, quint64, quint64, const QString &msg) {
@@ -381,11 +432,38 @@ DapPage::DapPage(QWidget *parent)
     });
 
     retranslateUi();
+
+    // Restore persisted DAP configuration
+    m_restoringConfig = true;
+    auto &cfg = AppConfig::instance();
+    const int savedIfaceIdx = m_ifaceCombo->findData(cfg.dapInterface());
+    if (savedIfaceIdx >= 0)
+    {
+        m_ifaceCombo->setCurrentIndex(savedIfaceIdx);
+    }
+    const int savedClockIdx = m_clockCombo->findData(cfg.dapClockKhz());
+    if (savedClockIdx >= 0)
+    {
+        m_clockCombo->setCurrentIndex(savedClockIdx);
+    }
+    m_resetCombo->setCurrentIndex(qBound(0, cfg.dapResetMode(), m_resetCombo->count() - 1));
+    m_eraseModeCombo->setCurrentIndex(qBound(0, cfg.dapEraseMode(), m_eraseModeCombo->count() - 1));
+    m_verifyAfterCheck->setChecked(cfg.dapVerifyAfter());
+    m_resetAfterCheck->setChecked(cfg.dapResetAfter());
+    m_chipSearchEdit->blockSignals(true);
+    m_chipSearchEdit->setText(cfg.dapLastSearch());
+    m_chipSearchEdit->blockSignals(false);
+    m_pendingRestoreTarget = cfg.dapLastTarget();
+    m_restoringConfig = false;
+
     updatePinoutFromSelection();
     updateControlStates();
 
     // Populate initial target catalog via probe-rs sidecar asynchronously
-    QTimer::singleShot(250, this, [this]() { queryTargets(QStringLiteral("STM32F103")); });
+    QTimer::singleShot(250, this, [this]() {
+        const QString initialQuery = m_chipSearchEdit->text().trimmed();
+        queryTargets(initialQuery.isEmpty() ? QStringLiteral("STM32F103") : initialQuery);
+    });
 }
 
 DapPage::~DapPage()
@@ -435,6 +513,8 @@ void DapPage::updateControlStates()
 
     m_fwPathEdit->setEnabled(interactive);
     m_browseFwBtn->setEnabled(interactive);
+    m_recentFwBtn->setEnabled(interactive);
+    m_multiFwBtn->setEnabled(interactive);
     m_fileHexView->setFileDropEnabled(interactive);
     m_baseAddrEdit->setEnabled(interactive);
     m_eraseModeCombo->setEnabled(interactive);
@@ -501,6 +581,7 @@ void DapPage::retranslateUi()
     m_fwPathEdit->setPlaceholderText(
         tr("Select or drop firmware (.bin / .hex / .srec / .s19 / .elf)..."));
     m_browseFwBtn->setText(tr("Browse..."));
+    m_recentFwBtn->setText(tr("Recent"));
     m_baseAddrLabel->setText(tr("Base Addr:"));
     m_eraseModeLabel->setText(tr("Program Erase:"));
     m_eraseModeCombo->setItemText(0, tr("Sector Erase"));
@@ -511,8 +592,10 @@ void DapPage::retranslateUi()
     m_verifyBtn->setText(tr("Verify"));
     m_readBtn->setText(tr("Read Flash"));
     m_resetRunBtn->setText(tr("Reset Run"));
+    m_multiFwBtn->setText(tr("Multi-FW"));
     m_verifyAfterCheck->setText(tr("Verify"));
     m_resetAfterCheck->setText(tr("Reset Run"));
+    rebuildRecentMenu();
 
     m_filePaneTitle->setText(tr("Loaded File Data"));
     if (m_fileDoc->isEmpty())
@@ -636,6 +719,19 @@ void DapPage::queryTargets(const QString &query)
                                        QStringLiteral("%1 (%2)").arg(item.name, item.vendor));
                                }
                                m_chipCombo->blockSignals(false);
+                               if (!m_pendingRestoreTarget.isEmpty())
+                               {
+                                   for (int i = 0; i < m_targets.size(); ++i)
+                                   {
+                                       if (m_targets.at(i).name.compare(m_pendingRestoreTarget,
+                                                                        Qt::CaseInsensitive) == 0)
+                                       {
+                                           m_chipCombo->setCurrentIndex(i);
+                                           break;
+                                       }
+                                   }
+                                   m_pendingRestoreTarget.clear();
+                               }
                                onTargetComboChanged(m_chipCombo->currentIndex());
                            });
 }
@@ -648,6 +744,10 @@ void DapPage::onTargetComboChanged(int index)
         return;
     }
     const TargetItem &t = m_targets.at(index);
+    if (!m_restoringConfig)
+    {
+        AppConfig::instance().setDapLastTarget(t.name);
+    }
     m_baseAddrEdit->setText(
         QStringLiteral("0x%1").arg(t.flashStart, 8, 16, QLatin1Char('0')).toUpper());
     m_chipSummaryLabel->setText(
@@ -756,12 +856,13 @@ void DapPage::onImportKeilClicked()
     const QString path = QFileDialog::getOpenFileName(
         this,
         tr("Import Keil Flash Algorithm"),
-        QString(),
+        AppConfig::instance().lastDir(QStringLiteral("dap")),
         tr("Keil Pack / FLM (*.pack *.FLM *.flm);;All Files (*.*)"));
     if (path.isEmpty())
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("dap"), path);
 
     QJsonObject params = baseParamsWithStorage();
     params.insert(QStringLiteral("path"), path);
@@ -794,12 +895,13 @@ void DapPage::onImportIarClicked()
     const QString path = QFileDialog::getOpenFileName(
         this,
         tr("Import IAR Flash Loader"),
-        QString(),
+        AppConfig::instance().lastDir(QStringLiteral("dap")),
         tr("IAR Board / Flash / ELF (*.board *.flash *.out);;All Files (*.*)"));
     if (path.isEmpty())
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("dap"), path);
 
     QJsonObject params = baseParamsWithStorage();
     params.insert(QStringLiteral("path"), path);
@@ -832,12 +934,13 @@ void DapPage::onImportJflashClicked()
     const QString path = QFileDialog::getOpenFileName(
         this,
         tr("Import J-Flash / J-Link Pack"),
-        QString(),
+        AppConfig::instance().lastDir(QStringLiteral("dap")),
         tr("J-Flash / J-Link Pack (JLinkDevices.xml *.xml *.zip *.FLM *.flm *.elf *.jflash);;All Files (*.*)"));
     if (path.isEmpty())
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("dap"), path);
 
     QJsonObject params = baseParamsWithStorage();
     params.insert(QStringLiteral("path"), path);
@@ -914,9 +1017,51 @@ void DapPage::loadFirmwareFile(const QString &path)
     {
         return;
     }
+    if (path != tempWorkFile(QStringLiteral("dap_merged_firmware.srec")))
+    {
+        AppConfig::instance().setLastDirFromFile(QStringLiteral("dap"), path);
+        AppConfig::instance().addRecentFile(QStringLiteral("dap"), path);
+        rebuildRecentMenu();
+    }
     m_fwPathEdit->setText(path);
     appendLogLine(tr("Selected firmware: %1").arg(path));
     loadFirmwarePreview(path);
+}
+
+void DapPage::rebuildRecentMenu()
+{
+    if (!m_recentFwMenu)
+    {
+        return;
+    }
+    m_recentFwMenu->clear();
+    const QStringList files = AppConfig::instance().recentFiles(QStringLiteral("dap"));
+    if (files.isEmpty())
+    {
+        QAction *emptyAct = m_recentFwMenu->addAction(tr("(No recent files)"));
+        emptyAct->setEnabled(false);
+        return;
+    }
+    for (const QString &f : files)
+    {
+        const QFileInfo fi(f);
+        QAction *act = m_recentFwMenu->addAction(QStringLiteral("%1  (%2)").arg(fi.fileName(), f));
+        act->setToolTip(f);
+        connect(act, &QAction::triggered, this, [this, f]() {
+            if (!QFileInfo::exists(f))
+            {
+                QMessageBox::warning(this, tr("File Missing"), tr("File does not exist:\n%1").arg(f));
+                return;
+            }
+            loadFirmwareFile(f);
+        });
+    }
+    m_recentFwMenu->addSeparator();
+    QAction *clearAct = m_recentFwMenu->addAction(tr("Clear Recent"));
+    connect(clearAct, &QAction::triggered, this, [this]() {
+        AppConfig::instance().clearRecentFiles(QStringLiteral("dap"));
+        rebuildRecentMenu();
+    });
 }
 
 void DapPage::onBrowseFirmwareClicked()
@@ -924,7 +1069,7 @@ void DapPage::onBrowseFirmwareClicked()
     const QString path = QFileDialog::getOpenFileName(
         this,
         tr("Select Target Firmware"),
-        QString(),
+        AppConfig::instance().lastDir(QStringLiteral("dap")),
         tr("Firmware Files (*.bin *.hex *.ihex *.ihx *.srec *.s19 *.s28 *.s37 *.mot *.elf *.axf *.out);;"
            "Intel HEX (*.hex *.ihex *.ihx);;"
            "Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;"
@@ -1184,43 +1329,44 @@ void DapPage::onVerifyClicked()
 
 void DapPage::onReadFlashClicked()
 {
-    bool okAddr = false;
-    const quint64 baseAddr = m_baseAddrEdit->text().trimmed().toULongLong(&okAddr, 16);
-    if (!okAddr)
+    uint64_t flashStart = 0x08000000ULL;
+    uint64_t flashSize = 64ULL * 1024ULL;
+    uint64_t ramStart = 0x20000000ULL;
+    uint64_t ramSize = 0ULL;
+    const int idx = m_chipCombo->currentIndex();
+    if (idx >= 0 && idx < m_targets.size())
     {
-        setStatusText(tr("Invalid base address"), true);
-        return;
+        flashStart = m_targets.at(idx).flashStart;
+        if (m_targets.at(idx).flashSize > 0)
+        {
+            flashSize = m_targets.at(idx).flashSize;
+        }
+        ramStart = m_targets.at(idx).ramStart;
+        ramSize = m_targets.at(idx).ramSize;
     }
-
-    int defaultKb = 64;
     if (m_connectedFlashSize > 0)
     {
-        defaultKb = static_cast<int>(qMin<uint64_t>(16384ULL, m_connectedFlashSize / 1024ULL));
-    }
-    else
-    {
-        const int idx = m_chipCombo->currentIndex();
-        if (idx >= 0 && idx < m_targets.size() && m_targets.at(idx).flashSize > 0)
-        {
-            defaultKb = static_cast<int>(qMin<uint64_t>(16384ULL, m_targets.at(idx).flashSize / 1024ULL));
-        }
+        flashStart = m_connectedFlashStart;
+        flashSize = m_connectedFlashSize;
     }
 
-    bool okLen = false;
-    const int lenKb = QInputDialog::getInt(
-        this,
-        tr("Read Flash"),
-        tr("Read length from 0x%1 (KB):").arg(baseAddr, 8, 16, QLatin1Char('0')).toUpper(),
-        defaultKb, 1, 16384, 4, &okLen);
-    if (!okLen)
+    uint64_t initialAddr = flashStart;
+    (void)DapFirmwareMerger::parseAddressOrLength(m_baseAddrEdit->text(), initialAddr);
+
+    DapReadMemoryDialog dlg(flashStart, flashSize, ramStart, ramSize, initialAddr, this);
+    if (dlg.exec() != QDialog::Accepted)
     {
         return;
     }
+
+    const uint64_t readAddr = dlg.readAddress();
+    const uint64_t readLen = dlg.readLengthBytes();
+    const bool exportAfter = dlg.exportAfterRead();
 
     const QString dumpPath = tempWorkFile(QStringLiteral("dap_chip_readout.bin"));
     QJsonObject params;
-    params.insert(QStringLiteral("address"), static_cast<qint64>(baseAddr));
-    params.insert(QStringLiteral("length"), static_cast<qint64>(lenKb) * 1024LL);
+    params.insert(QStringLiteral("address"), static_cast<qint64>(readAddr));
+    params.insert(QStringLiteral("length"), static_cast<qint64>(readLen));
     params.insert(QStringLiteral("output_path"), dumpPath);
 
     m_progressBar->setValue(0);
@@ -1228,22 +1374,46 @@ void DapPage::onReadFlashClicked()
     m_sidecar->sendRequest(
         QStringLiteral("read_flash"),
         params,
-        [this, baseAddr, dumpPath](bool ok, const QJsonObject &res, const QString &err) {
+        [this, readAddr, dumpPath, exportAfter](bool ok, const QJsonObject &res, const QString &err) {
             setDapOperationBusy(false);
             m_progressBar->setValue(ok ? 100 : 0);
             if (ok)
             {
-                loadChipDumpFile(dumpPath, baseAddr, tr("Read"));
+                loadChipDumpFile(dumpPath, readAddr, tr("Read"));
             }
+            const QString addrHex = QStringLiteral("%1").arg(readAddr, 8, 16, QLatin1Char('0')).toUpper();
             const QString msg =
                 ok ? tr("Read %1 bytes from 0x%2 into Chip Readout window.")
                          .arg(jsonToInt64(res.value(QStringLiteral("bytes_read"))))
-                         .arg(baseAddr, 8, 16, QLatin1Char('0'))
-                         .toUpper()
+                         .arg(addrHex)
                    : err;
             setStatusText(msg, !ok);
             appendLogLine(msg, !ok);
+            if (ok && exportAfter)
+            {
+                onSaveReadoutClicked();
+            }
         });
+}
+
+void DapPage::onMultiFirmwareClicked()
+{
+    uint64_t defaultBase = 0x08000000ULL;
+    (void)DapFirmwareMerger::parseAddressOrLength(m_baseAddrEdit->text(), defaultBase);
+
+    const QString mergedPath = tempWorkFile(QStringLiteral("dap_merged_firmware.srec"));
+    DapMultiFirmwareDialog dlg(m_sidecar, defaultBase, m_targetConnected, mergedPath, this);
+    if (dlg.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    loadFirmwareFile(dlg.mergedFilePath());
+    if (dlg.resultAction() == DapMultiFirmwareDialog::ResultAction::ProgramMerged &&
+        m_targetConnected)
+    {
+        onProgramClicked();
+    }
 }
 
 void DapPage::onSaveReadoutClicked()
@@ -1252,11 +1422,15 @@ void DapPage::onSaveReadoutClicked()
     {
         return;
     }
+    const QString lastDir = AppConfig::instance().lastDir(QStringLiteral("dap"));
+    const QString defaultSave = lastDir.isEmpty()
+                                    ? QStringLiteral("target_flash.bin")
+                                    : QDir(lastDir).filePath(QStringLiteral("target_flash.bin"));
     QString selectedFilter;
     QString outPath = QFileDialog::getSaveFileName(
         this,
         tr("Save Chip Readout"),
-        QStringLiteral("target_flash.bin"),
+        defaultSave,
         tr("Binary File (*.bin);;Intel HEX (*.hex);;Motorola S-Record (*.srec *.s19 *.s28 *.s37 *.mot);;"
            "Motorola S19 (*.s19);;All Files (*.*)"),
         &selectedFilter);
@@ -1264,6 +1438,7 @@ void DapPage::onSaveReadoutClicked()
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("dap"), outPath);
     if (QFileInfo(outPath).suffix().isEmpty())
     {
         if (selectedFilter.contains(QStringLiteral("(*.s19)")))

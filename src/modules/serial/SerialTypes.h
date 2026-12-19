@@ -12,7 +12,17 @@ namespace CherryLink
 enum class SerialDisplayMode
 {
     PrintfMode = 0,
-    Vt100Mode = 1
+    Vt100Mode = 1,
+    WaveformMode = 2
+};
+
+enum class SerialChecksumMode
+{
+    None = 0,
+    Crc16ModbusLe,
+    Crc16ModbusBe,
+    Sum8,
+    Xor8
 };
 
 enum class SerialEncoding

@@ -5,8 +5,10 @@
 #include "widgets/PinoutDiagramWidget.h"
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QEvent>
@@ -20,12 +22,14 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTabWidget>
@@ -82,6 +86,128 @@ uint16_t parseHexU16(const QString &text, uint16_t fallback)
     return static_cast<uint16_t>(val);
 }
 
+uint8_t parseRegAddrCombo(const QComboBox *combo, uint8_t fallback = 0U)
+{
+    if (!combo)
+    {
+        return fallback;
+    }
+    const QString text = combo->currentText().trimmed();
+    const int idx = combo->currentIndex();
+    if (idx >= 0 && text.compare(combo->itemText(idx).trimmed(), Qt::CaseInsensitive) == 0)
+    {
+        const QVariant d = combo->itemData(idx);
+        if (d.isValid())
+        {
+            return static_cast<uint8_t>(d.toUInt());
+        }
+    }
+    QString token = text;
+    const int paren = token.indexOf(QLatin1Char('('));
+    if (paren >= 0)
+    {
+        token = token.left(paren);
+    }
+    const int space = token.indexOf(QLatin1Char(' '));
+    if (space >= 0)
+    {
+        token = token.left(space);
+    }
+    return parseHexByte(token, fallback);
+}
+
+bool tryParseRegAddrCombo(const QComboBox *combo, uint8_t &addrOut)
+{
+    if (!combo)
+    {
+        return false;
+    }
+    const QString text = combo->currentText().trimmed();
+    if (text.isEmpty())
+    {
+        return false;
+    }
+    QString token = text;
+    const int paren = token.indexOf(QLatin1Char('('));
+    if (paren >= 0)
+    {
+        token = token.left(paren);
+    }
+    const int space = token.indexOf(QLatin1Char(' '));
+    if (space >= 0)
+    {
+        token = token.left(space);
+    }
+    token = token.trimmed();
+    if (token.isEmpty())
+    {
+        return false;
+    }
+    bool ok = false;
+    const uint val = token.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive)
+                         ? token.mid(2).toUInt(&ok, 16)
+                         : token.toUInt(&ok, 16);
+    if (!ok || val > 0xFFU)
+    {
+        return false;
+    }
+    addrOut = static_cast<uint8_t>(val);
+    return true;
+}
+
+void populateRegAddrCombo(QComboBox *combo)
+{
+    if (!combo)
+    {
+        return;
+    }
+    combo->clear();
+    for (const IsdNamedReg &reg : Isd2360Image::namedConfigRegisters())
+    {
+        QString shortLabel = reg.description.trimmed();
+        const int paren = shortLabel.indexOf(QLatin1Char('('));
+        if (paren >= 0)
+        {
+            shortLabel = shortLabel.left(paren).trimmed();
+        }
+        if (shortLabel.isEmpty())
+        {
+            shortLabel = reg.name;
+        }
+        const int idx = combo->count();
+        combo->addItem(QStringLiteral("%1 (%2)").arg(formatHexByte(reg.addr), shortLabel),
+                       reg.addr);
+        combo->setItemData(idx, QStringLiteral("%1 - %2").arg(reg.name, reg.description),
+                           Qt::ToolTipRole);
+    }
+}
+
+void syncRegAddrComboText(QComboBox *combo)
+{
+    if (!combo)
+    {
+        return;
+    }
+    uint8_t addr = 0U;
+    if (!tryParseRegAddrCombo(combo, addr))
+    {
+        return;
+    }
+    const int found = combo->findData(addr);
+    QSignalBlocker blocker(combo);
+    if (found >= 0)
+    {
+        combo->setCurrentIndex(found);
+        combo->setEditText(combo->itemText(found));
+    }
+    else
+    {
+        combo->setEditText(QStringLiteral("%1 (CFG%2)").arg(
+            formatHexByte(addr),
+            QStringLiteral("%1").arg(addr, 2, 16, QLatin1Char('0')).toUpper()));
+    }
+}
+
 } // namespace
 
 Isd2360Page::Isd2360Page(QWidget *parent)
@@ -91,6 +217,29 @@ Isd2360Page::Isd2360Page(QWidget *parent)
     setAcceptDrops(true);
     setupUi();
     retranslateUi();
+
+    m_restoringConfig = true;
+    auto &cfg = AppConfig::instance();
+    const int clkIdx = m_spiClkCombo->findData(cfg.isdSpiClockHz());
+    if (clkIdx >= 0)
+    {
+        m_spiClkCombo->setCurrentIndex(clkIdx);
+    }
+    const int flowIdx = m_flowModeCombo->findData(cfg.isdFlowHardware());
+    if (flowIdx >= 0)
+    {
+        m_flowModeCombo->setCurrentIndex(flowIdx);
+    }
+    m_byteDelaySpin->setValue(cfg.isdByteDelayUs());
+    m_byteDelaySpin->setEnabled(!m_flowModeCombo->currentData().toBool());
+    const int capIdx = m_capCombo->findData(cfg.isdCapacityBytes());
+    if (capIdx >= 0)
+    {
+        m_capCombo->setCurrentIndex(capIdx);
+    }
+    m_project.flashCapacityBytes = m_capCombo->currentData().toUInt();
+    m_restoringConfig = false;
+
     refreshVpTable();
     refreshVmList();
     updateImageStats();
@@ -222,10 +371,23 @@ void Isd2360Page::setupUi()
     m_playRawBtn = new QPushButton(m_vpTab);
     m_playDecBtn = new QPushButton(m_vpTab);
     m_stopAudioBtn = new QPushButton(m_vpTab);
+    m_normalizeVpBtn = new QPushButton(m_vpTab);
+    m_trimSilenceVpBtn = new QPushButton(m_vpTab);
+    m_batchAudioBtn = new QPushButton(m_vpTab);
+    m_batchAudioBtn->setProperty("variant", QStringLiteral("ghost"));
+    m_batchAudioMenu = new QMenu(this);
+    m_batchTrimAct = m_batchAudioMenu->addAction(QString());
+    m_batchNormAct = m_batchAudioMenu->addAction(QString());
+    m_batchBothAct = m_batchAudioMenu->addAction(QString());
+    m_batchAudioBtn->setMenu(m_batchAudioMenu);
+
     vpToolRow->addWidget(m_addWavBtn);
     vpToolRow->addWidget(m_removeVpBtn);
     vpToolRow->addWidget(m_vpUpBtn);
     vpToolRow->addWidget(m_vpDownBtn);
+    vpToolRow->addWidget(m_normalizeVpBtn);
+    vpToolRow->addWidget(m_trimSilenceVpBtn);
+    vpToolRow->addWidget(m_batchAudioBtn);
     vpToolRow->addStretch(1);
     vpToolRow->addWidget(m_playRawBtn);
     vpToolRow->addWidget(m_playDecBtn);
@@ -408,10 +570,13 @@ void Isd2360Page::setupUi()
 
     m_regAddrCombo = new QComboBox(m_liveCard);
     m_regAddrCombo->setEditable(true);
-    for (const IsdNamedReg &reg : Isd2360Image::namedConfigRegisters())
+    m_regAddrCombo->setMinimumContentsLength(16);
+    m_regAddrCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    populateRegAddrCombo(m_regAddrCombo);
+    if (QLineEdit *regEdit = m_regAddrCombo->lineEdit())
     {
-        m_regAddrCombo->addItem(
-            QStringLiteral("%1 (%2)").arg(formatHexByte(reg.addr), reg.name), reg.addr);
+        connect(regEdit, &QLineEdit::editingFinished, this,
+                [this]() { syncRegAddrComboText(m_regAddrCombo); });
     }
     m_regValEdit = new QLineEdit(QStringLiteral("0x00"), m_liveCard);
     m_regValEdit->setMaximumWidth(72);
@@ -466,11 +631,32 @@ void Isd2360Page::setupUi()
     connect(m_saveProjBtn, &QPushButton::clicked, this, &Isd2360Page::onSaveProjectClicked);
     connect(m_hidePageBtn, &QPushButton::clicked, this, &Isd2360Page::onHidePageClicked);
 
+    connect(m_spiClkCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setIsdSpiClockHz(m_spiClkCombo->currentData().toUInt());
+        }
+    });
     connect(m_flowModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
-        m_byteDelaySpin->setEnabled(!m_flowModeCombo->currentData().toBool());
+        const bool hwFlow = m_flowModeCombo->currentData().toBool();
+        m_byteDelaySpin->setEnabled(!hwFlow);
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setIsdFlowHardware(hwFlow);
+        }
+    });
+    connect(m_byteDelaySpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setIsdByteDelayUs(val);
+        }
     });
     connect(m_capCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
         m_project.flashCapacityBytes = m_capCombo->currentData().toUInt();
+        if (!m_restoringConfig)
+        {
+            AppConfig::instance().setIsdCapacityBytes(m_project.flashCapacityBytes);
+        }
         updateImageStats();
     });
 
@@ -491,6 +677,11 @@ void Isd2360Page::setupUi()
     connect(m_removeVpBtn, &QPushButton::clicked, this, &Isd2360Page::onRemoveVpClicked);
     connect(m_vpUpBtn, &QPushButton::clicked, this, &Isd2360Page::onMoveVpUpClicked);
     connect(m_vpDownBtn, &QPushButton::clicked, this, &Isd2360Page::onMoveVpDownClicked);
+    connect(m_normalizeVpBtn, &QPushButton::clicked, this, &Isd2360Page::onNormalizeVpClicked);
+    connect(m_trimSilenceVpBtn, &QPushButton::clicked, this, &Isd2360Page::onTrimSilenceVpClicked);
+    connect(m_batchTrimAct, &QAction::triggered, this, [this]() { onBatchAudioProcess(true, false); });
+    connect(m_batchNormAct, &QAction::triggered, this, [this]() { onBatchAudioProcess(false, true); });
+    connect(m_batchBothAct, &QAction::triggered, this, [this]() { onBatchAudioProcess(true, true); });
     connect(m_playRawBtn, &QPushButton::clicked, this, &Isd2360Page::onPreviewRawClicked);
     connect(m_playDecBtn, &QPushButton::clicked, this, &Isd2360Page::onPreviewDecodedClicked);
     connect(m_stopAudioBtn, &QPushButton::clicked, this, &Isd2360Page::onStopAudioClicked);
@@ -577,6 +768,12 @@ void Isd2360Page::retranslateUi()
     m_removeVpBtn->setText(tr("Remove"));
     m_vpUpBtn->setText(tr("Up"));
     m_vpDownBtn->setText(tr("Down"));
+    m_normalizeVpBtn->setText(tr("Normalize (-6 dB)"));
+    m_trimSilenceVpBtn->setText(tr("Trim Silence"));
+    m_batchAudioBtn->setText(tr("Batch Process"));
+    m_batchTrimAct->setText(tr("Trim Silence (All VPs)"));
+    m_batchNormAct->setText(tr("Normalize -6 dB (All VPs)"));
+    m_batchBothAct->setText(tr("Trim + Normalize (All VPs)"));
     m_playRawBtn->setText(tr("Preview Original"));
     m_playDecBtn->setText(tr("Preview Encoded"));
     m_stopAudioBtn->setText(tr("Stop Audio"));
@@ -730,12 +927,13 @@ void Isd2360Page::onNewProjectClicked()
 void Isd2360Page::onOpenProjectClicked()
 {
     const QString path = QFileDialog::getOpenFileName(
-        this, tr("Open ISD2360 Project"), QString(),
+        this, tr("Open ISD2360 Project"), AppConfig::instance().lastDir(QStringLiteral("isd2360")),
         tr("ISD2360 Project (*.isdproj.json *.json);;All Files (*)"));
     if (path.isEmpty())
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("isd2360"), path);
     IsdProject loaded;
     QString err;
     if (!Isd2360Image::loadProjectJson(path, loaded, &err))
@@ -761,14 +959,19 @@ void Isd2360Page::onSaveProjectClicked()
     QString path = m_projectPath;
     if (path.isEmpty())
     {
+        const QString initDir = AppConfig::instance().lastDir(QStringLiteral("isd2360"));
+        const QString defPath = initDir.isEmpty()
+                                    ? QStringLiteral("voice_project.isdproj.json")
+                                    : QDir(initDir).filePath(QStringLiteral("voice_project.isdproj.json"));
         path = QFileDialog::getSaveFileName(
-            this, tr("Save ISD2360 Project"), QStringLiteral("voice_project.isdproj.json"),
+            this, tr("Save ISD2360 Project"), defPath,
             tr("ISD2360 Project (*.isdproj.json *.json)"));
     }
     if (path.isEmpty())
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("isd2360"), path);
     QString err;
     if (!Isd2360Image::saveProjectJson(m_project, path, &err))
     {
@@ -826,9 +1029,11 @@ bool Isd2360Page::addWavFiles(const QStringList &paths)
 void Isd2360Page::onAddWavClicked()
 {
     const QStringList files = QFileDialog::getOpenFileNames(
-        this, tr("Select WAV Files"), QString(), tr("WAV Audio (*.wav *.WAV);;All Files (*)"));
+        this, tr("Select WAV Files"), AppConfig::instance().lastDir(QStringLiteral("isd2360")),
+        tr("WAV Audio (*.wav *.WAV);;All Files (*)"));
     if (!files.isEmpty())
     {
+        AppConfig::instance().setLastDirFromFile(QStringLiteral("isd2360"), files.first());
         addWavFiles(files);
     }
 }
@@ -946,6 +1151,139 @@ void Isd2360Page::onStopAudioClicked()
 #ifdef Q_OS_WIN
     PlaySoundW(nullptr, nullptr, 0);
 #endif
+}
+
+bool Isd2360Page::processVpItemAudio(int index,
+                                     bool doTrim,
+                                     bool doNormalize,
+                                     double *gainDbOut,
+                                     int *trimmedMsOut)
+{
+    if (index < 0 || index >= m_project.vps.size())
+    {
+        return false;
+    }
+    IsdVpItem &vp = m_project.vps[index];
+    if (vp.rawPcm.isEmpty())
+    {
+        uint32_t decRate = 8000;
+        const QVector<int16_t> decPcm = Isd2360Image::previewDecodedPcm(vp, &decRate, nullptr);
+        if (decPcm.isEmpty())
+        {
+            return false;
+        }
+        vp.rawPcm = decPcm;
+        vp.sourceSampleRate = decRate;
+    }
+
+    int trimmedSamples = 0;
+    if (doTrim)
+    {
+        vp.rawPcm = Isd2360Codec::trimSilencePcm(
+            vp.rawPcm, vp.sourceSampleRate, -40.0, 15, &trimmedSamples);
+    }
+    if (trimmedMsOut)
+    {
+        *trimmedMsOut = (vp.sourceSampleRate > 0)
+                            ? static_cast<int>((static_cast<uint64_t>(trimmedSamples) * 1000ULL) /
+                                               vp.sourceSampleRate)
+                            : 0;
+    }
+
+    double gainDb = 0.0;
+    if (doNormalize)
+    {
+        vp.rawPcm = Isd2360Codec::normalizePcm(vp.rawPcm, -6.0, &gainDb);
+    }
+    if (gainDbOut)
+    {
+        *gainDbOut = gainDb;
+    }
+
+    vp.durationSec =
+        static_cast<double>(vp.rawPcm.size()) / static_cast<double>(qMax<uint32_t>(1U, vp.sourceSampleRate));
+    QString err;
+    if (!Isd2360Image::encodeVpItem(vp, &err))
+    {
+        appendLog(tr("Re-encode failed for %1: %2").arg(vp.name, err));
+        return false;
+    }
+    return true;
+}
+
+void Isd2360Page::onNormalizeVpClicked()
+{
+    const int row = m_vpTable->currentRow();
+    if (row < 0 || row >= m_project.vps.size())
+    {
+        appendLog(tr("Select a Voice Prompt row first."));
+        return;
+    }
+    double gainDb = 0.0;
+    if (!processVpItemAudio(row, false, true, &gainDb, nullptr))
+    {
+        return;
+    }
+    m_hasBuiltImage = false;
+    refreshVpTable();
+    m_vpTable->selectRow(row);
+    updateImageStats();
+    appendLog(tr("Normalized %1 to -6 dBFS (gain %2 dB).")
+                  .arg(m_project.vps.at(row).name)
+                  .arg(gainDb, 0, 'f', 1));
+}
+
+void Isd2360Page::onTrimSilenceVpClicked()
+{
+    const int row = m_vpTable->currentRow();
+    if (row < 0 || row >= m_project.vps.size())
+    {
+        appendLog(tr("Select a Voice Prompt row first."));
+        return;
+    }
+    int trimmedMs = 0;
+    if (!processVpItemAudio(row, true, false, nullptr, &trimmedMs))
+    {
+        return;
+    }
+    m_hasBuiltImage = false;
+    refreshVpTable();
+    m_vpTable->selectRow(row);
+    updateImageStats();
+    appendLog(tr("Trimmed %1 ms silence on %2.")
+                  .arg(trimmedMs)
+                  .arg(m_project.vps.at(row).name));
+}
+
+void Isd2360Page::onBatchAudioProcess(bool doTrim, bool doNormalize)
+{
+    if (m_project.vps.isEmpty())
+    {
+        return;
+    }
+    const int prevRow = m_vpTable->currentRow();
+    int okCount = 0;
+    int totalTrimMs = 0;
+    for (int i = 0; i < m_project.vps.size(); ++i)
+    {
+        int trimmedMs = 0;
+        if (processVpItemAudio(i, doTrim, doNormalize, nullptr, &trimmedMs))
+        {
+            ++okCount;
+            totalTrimMs += trimmedMs;
+        }
+    }
+    m_hasBuiltImage = false;
+    refreshVpTable();
+    if (prevRow >= 0 && prevRow < m_vpTable->rowCount())
+    {
+        m_vpTable->selectRow(prevRow);
+    }
+    updateImageStats();
+    appendLog(tr("Batch processed %1/%2 Voice Prompt(s) (trimmed %3 ms total).")
+                  .arg(okCount)
+                  .arg(m_project.vps.size())
+                  .arg(totalTrimMs));
 }
 
 void Isd2360Page::refreshVpTable()
@@ -1200,11 +1538,9 @@ void Isd2360Page::refreshVmStepsTable()
         {
             auto *regCombo = new QComboBox(m_stepTable);
             regCombo->setEditable(true);
-            for (const IsdNamedReg &reg : Isd2360Image::namedConfigRegisters())
-            {
-                regCombo->addItem(QStringLiteral("%1 (%2)").arg(formatHexByte(reg.addr), reg.name),
-                                  reg.addr);
-            }
+            regCombo->setMinimumContentsLength(16);
+            regCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+            populateRegAddrCombo(regCombo);
             const int found = regCombo->findData(st.regAddr);
             if (found >= 0)
             {
@@ -1212,26 +1548,42 @@ void Isd2360Page::refreshVmStepsTable()
             }
             else
             {
-                regCombo->setEditText(formatHexByte(st.regAddr));
+                regCombo->setEditText(QStringLiteral("%1 (CFG%2)").arg(
+                    formatHexByte(st.regAddr),
+                    QStringLiteral("%1").arg(st.regAddr, 2, 16, QLatin1Char('0')).toUpper()));
             }
 
             auto *valEdit = new QLineEdit(formatHexByte(st.regVal), m_stepTable);
             m_stepTable->setCellWidget(s, 2, regCombo);
             m_stepTable->setCellWidget(s, 3, valEdit);
 
-            connect(regCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
-                    [this, vmIdx, s, regCombo](int) {
+            connect(regCombo, &QComboBox::currentTextChanged, this,
+                    [this, vmIdx, s, regCombo](const QString &) {
                         if (vmIdx < m_project.vms.size() && s < m_project.vms[vmIdx].steps.size())
                         {
-                            const QVariant d = regCombo->currentData();
                             m_project.vms[vmIdx].steps[s].regAddr =
-                                d.isValid() ? static_cast<uint8_t>(d.toUInt())
-                                            : parseHexByte(regCombo->currentText(), 0);
+                                parseRegAddrCombo(regCombo, m_project.vms[vmIdx].steps[s].regAddr);
                             m_hasBuiltImage = false;
                             updateVmCompiledPreview();
                             updateImageStats();
                         }
                     });
+            if (QLineEdit *stepRegEdit = regCombo->lineEdit())
+            {
+                connect(stepRegEdit, &QLineEdit::editingFinished, this,
+                        [this, vmIdx, s, regCombo]() {
+                            syncRegAddrComboText(regCombo);
+                            if (vmIdx < m_project.vms.size() &&
+                                s < m_project.vms[vmIdx].steps.size())
+                            {
+                                m_project.vms[vmIdx].steps[s].regAddr = parseRegAddrCombo(
+                                    regCombo, m_project.vms[vmIdx].steps[s].regAddr);
+                                m_hasBuiltImage = false;
+                                updateVmCompiledPreview();
+                                updateImageStats();
+                            }
+                        });
+            }
             connect(valEdit, &QLineEdit::editingFinished, this, [this, vmIdx, s, valEdit]() {
                 if (vmIdx < m_project.vms.size() && s < m_project.vms[vmIdx].steps.size())
                 {
@@ -1473,10 +1825,11 @@ bool Isd2360Page::importImageFile(const QString &path)
 void Isd2360Page::onImportMemClicked()
 {
     const QString path = QFileDialog::getOpenFileName(
-        this, tr("Import ISD2360 Image"), QString(),
+        this, tr("Import ISD2360 Image"), AppConfig::instance().lastDir(QStringLiteral("isd2360")),
         tr("ISD2360 Images (*.mem *.bin);;All Files (*)"));
     if (!path.isEmpty())
     {
+        AppConfig::instance().setLastDirFromFile(QStringLiteral("isd2360"), path);
         (void)importImageFile(path);
     }
 }
@@ -1487,13 +1840,17 @@ void Isd2360Page::onExportMemClicked()
     {
         return;
     }
+    const QString initDir = AppConfig::instance().lastDir(QStringLiteral("isd2360"));
+    const QString defPath = initDir.isEmpty() ? QStringLiteral("isd2360_image.mem")
+                                              : QDir(initDir).filePath(QStringLiteral("isd2360_image.mem"));
     const QString path = QFileDialog::getSaveFileName(
-        this, tr("Export .mem Image"), QStringLiteral("isd2360_image.mem"),
+        this, tr("Export .mem Image"), defPath,
         tr("ISD2360 Memory File (*.mem);;All Files (*)"));
     if (path.isEmpty())
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("isd2360"), path);
     QFile f(path);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
     {
@@ -1510,13 +1867,17 @@ void Isd2360Page::onExportBinClicked()
     {
         return;
     }
+    const QString initDir = AppConfig::instance().lastDir(QStringLiteral("isd2360"));
+    const QString defPath = initDir.isEmpty() ? QStringLiteral("isd2360_image.bin")
+                                              : QDir(initDir).filePath(QStringLiteral("isd2360_image.bin"));
     const QString path = QFileDialog::getSaveFileName(
-        this, tr("Export .bin Image"), QStringLiteral("isd2360_image.bin"),
+        this, tr("Export .bin Image"), defPath,
         tr("Binary Image (*.bin);;All Files (*)"));
     if (path.isEmpty())
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("isd2360"), path);
     QFile f(path);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
     {
@@ -1529,13 +1890,18 @@ void Isd2360Page::onExportBinClicked()
 
 void Isd2360Page::onExportHeaderClicked()
 {
+    const QString initDir = AppConfig::instance().lastDir(QStringLiteral("isd2360"));
+    const QString defPath = initDir.isEmpty()
+                                ? QStringLiteral("isd2360_voice_table.h")
+                                : QDir(initDir).filePath(QStringLiteral("isd2360_voice_table.h"));
     const QString path = QFileDialog::getSaveFileName(
-        this, tr("Export C Header"), QStringLiteral("isd2360_voice_table.h"),
+        this, tr("Export C Header"), defPath,
         tr("C Header (*.h);;All Files (*)"));
     if (path.isEmpty())
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("isd2360"), path);
     QFile f(path);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
     {
@@ -1620,9 +1986,7 @@ void Isd2360Page::onCtrlActionClicked(IsdControlAction action)
 
 void Isd2360Page::onReadCfgClicked()
 {
-    const QVariant d = m_regAddrCombo->currentData();
-    const uint8_t regAddr = d.isValid() ? static_cast<uint8_t>(d.toUInt())
-                                        : parseHexByte(m_regAddrCombo->currentText(), 0);
+    const uint8_t regAddr = parseRegAddrCombo(m_regAddrCombo, 0U);
     m_isdBusy = true;
     updateActionStates();
     DeviceManager::instance().runIsdControl(
@@ -1631,9 +1995,7 @@ void Isd2360Page::onReadCfgClicked()
 
 void Isd2360Page::onWriteCfgClicked()
 {
-    const QVariant d = m_regAddrCombo->currentData();
-    const uint8_t regAddr = d.isValid() ? static_cast<uint8_t>(d.toUInt())
-                                        : parseHexByte(m_regAddrCombo->currentText(), 0);
+    const uint8_t regAddr = parseRegAddrCombo(m_regAddrCombo, 0U);
     const uint8_t regVal = parseHexByte(m_regValEdit->text(), 0);
     QByteArray payload(1, static_cast<char>(regVal));
     m_isdBusy = true;
@@ -1704,11 +2066,16 @@ void Isd2360Page::onIsdReadFinished(bool ok, const QByteArray &data, quint32 /*c
         return;
     }
 
+    const QString initDir = AppConfig::instance().lastDir(QStringLiteral("isd2360"));
+    const QString defSave = initDir.isEmpty()
+                                ? QStringLiteral("isd2360_readback.bin")
+                                : QDir(initDir).filePath(QStringLiteral("isd2360_readback.bin"));
     const QString savePath = QFileDialog::getSaveFileName(
-        this, tr("Save Readback Image"), QStringLiteral("isd2360_readback.bin"),
+        this, tr("Save Readback Image"), defSave,
         tr("Binary / MEM (*.bin *.mem);;All Files (*)"));
     if (!savePath.isEmpty())
     {
+        AppConfig::instance().setLastDirFromFile(QStringLiteral("isd2360"), savePath);
         QFile f(savePath);
         if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         {

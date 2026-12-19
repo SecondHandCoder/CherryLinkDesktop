@@ -199,6 +199,10 @@ public slots:
 
     void handleEnterDapMode(PinoutMode swdOrJtag)
     {
+        if (m_busDebugActive)
+        {
+            handleBusDebugClose();
+        }
         const DeviceState cur = state();
         if (cur == DeviceState::FlashMode || cur == DeviceState::UpgradeMode)
         {
@@ -605,16 +609,35 @@ public slots:
             {
                 ok = true;
                 val = jedecOk ? jedec : 0U;
-                const uint8_t mfgId = static_cast<uint8_t>((val >> 16) & 0xFFU);
                 uint8_t sr1 = 0U;
                 uint8_t sr2 = 0U;
+                uint8_t sr3 = 0U;
                 const bool sr1Ok = ProgrammerProtocol::spiReadStatusReg(m_transport, 0x05U, sr1, nullptr);
                 const bool sr2Ok = ProgrammerProtocol::spiReadStatusReg(m_transport, 0x35U, sr2, nullptr);
-                const bool sr2Valid = sr2Ok && (sr2 != 0xFFU);
-                const bool isProtected = sr1Ok && ProgrammerProtocol::isSpiStatusProtected(
-                                                      mfgId, sr1, sr2, sr2Valid);
+                const bool sr3Ok = ProgrammerProtocol::spiReadStatusReg(m_transport, 0x15U, sr3, nullptr);
+                const uint8_t sfdpQer = sfdp.valid ? sfdp.qer : 0xFFU;
+                ProgrammerProtocol::SpiStatusRegInfo stInfo;
+                ProgrammerProtocol::spiDecodeStatusInfo(val, sfdpQer, sr1, sr1Ok, sr2, sr2Ok,
+                                                          sr3, sr3Ok, stInfo);
                 const QString jedecText =
                     QStringLiteral("JEDEC 0x%1").arg(val, 6, 16, QLatin1Char('0')).toUpper();
+                auto appendStatusBadges = [&](QString &dst) {
+                    if (stInfo.qeSupported)
+                    {
+                        dst += stInfo.qeEnabled ? QStringLiteral(" | QE=1") : QStringLiteral(" | QE=0");
+                    }
+                    if (stInfo.isProtected)
+                    {
+                        dst += stInfo.sr2Valid && !stInfo.qeInSr1Bit6 && ((sr2 & 0x40U) != 0U)
+                                   ? QStringLiteral(" | Protected (SR1=0x%1, SR2=0x%2)")
+                                         .arg(sr1, 2, 16, QLatin1Char('0'))
+                                         .arg(sr2, 2, 16, QLatin1Char('0'))
+                                         .toUpper()
+                                   : QStringLiteral(" | Protected (SR1=0x%1)")
+                                         .arg(sr1, 2, 16, QLatin1Char('0'))
+                                         .toUpper();
+                    }
+                };
                 if (sfdp.valid)
                 {
                     summary = QStringLiteral("%1 | SFDP v%2.%3 (%4)")
@@ -622,67 +645,91 @@ public slots:
                                   .arg(sfdp.majorRev)
                                   .arg(sfdp.minorRev)
                                   .arg(ChipEntry::formatCapacity(sfdp.capacityBytes));
-                    if (isProtected)
-                    {
-                        summary += sr2Valid && ((sr2 & 0x40U) != 0U)
-                                       ? QStringLiteral(" | Protected (SR1=0x%1, SR2=0x%2)")
-                                             .arg(sr1, 2, 16, QLatin1Char('0'))
-                                             .arg(sr2, 2, 16, QLatin1Char('0'))
-                                             .toUpper()
-                                       : QStringLiteral(" | Protected (SR1=0x%1)")
-                                             .arg(sr1, 2, 16, QLatin1Char('0'))
-                                             .toUpper();
-                    }
+                    appendStatusBadges(summary);
                     AppLog::instance().info(
                         QStringLiteral("Flash"),
-                        QStringLiteral("SPI identify OK @ %1 Hz: %2 (4B=%3, 4BAIT=%4, SR1=%5, SR2=%6)")
+                        QStringLiteral("SPI identify OK @ %1 Hz: %2 (4B=%3, 4BAIT=%4, QER=%5, SR1=%6, SR2=%7, SR3=%8, QE=%9)")
                             .arg(clkHz)
                             .arg(summary)
                             .arg(sfdp.fourByteMode ? 1 : 0)
                             .arg(sfdp.has4Bait ? 1 : 0)
+                            .arg(sfdp.qer)
                             .arg(sr1Ok ? QStringLiteral("0x%1").arg(sr1, 2, 16, QLatin1Char('0')).toUpper()
                                        : QStringLiteral("ERR"))
                             .arg(sr2Ok ? QStringLiteral("0x%1").arg(sr2, 2, 16, QLatin1Char('0')).toUpper()
-                                       : QStringLiteral("ERR")));
+                                       : QStringLiteral("ERR"))
+                            .arg(sr3Ok ? QStringLiteral("0x%1").arg(sr3, 2, 16, QLatin1Char('0')).toUpper()
+                                       : QStringLiteral("ERR"))
+                            .arg(stInfo.qeSupported ? QString::number(stInfo.qeEnabled ? 1 : 0)
+                                                    : QStringLiteral("N/A")));
                 }
                 else
                 {
                     summary = QStringLiteral("%1 (no SFDP)").arg(jedecText);
-                    if (isProtected)
-                    {
-                        summary += sr2Valid && ((sr2 & 0x40U) != 0U)
-                                       ? QStringLiteral(" | Protected (SR1=0x%1, SR2=0x%2)")
-                                             .arg(sr1, 2, 16, QLatin1Char('0'))
-                                             .arg(sr2, 2, 16, QLatin1Char('0'))
-                                             .toUpper()
-                                       : QStringLiteral(" | Protected (SR1=0x%1)")
-                                             .arg(sr1, 2, 16, QLatin1Char('0'))
-                                             .toUpper();
-                    }
+                    appendStatusBadges(summary);
                     AppLog::instance().warning(
                         QStringLiteral("Flash"),
-                        QStringLiteral("SPI identify partial @ %1 Hz: %2 (SFDP error: %3, SR1=%4, SR2=%5)")
+                        QStringLiteral("SPI identify partial @ %1 Hz: %2 (SFDP error: %3, SR1=%4, SR2=%5, SR3=%6, QE=%7)")
                             .arg(clkHz)
                             .arg(jedecText, sfdpErr)
                             .arg(sr1Ok ? QStringLiteral("0x%1").arg(sr1, 2, 16, QLatin1Char('0')).toUpper()
                                        : QStringLiteral("ERR"))
                             .arg(sr2Ok ? QStringLiteral("0x%1").arg(sr2, 2, 16, QLatin1Char('0')).toUpper()
-                                       : QStringLiteral("ERR")));
+                                       : QStringLiteral("ERR"))
+                            .arg(sr3Ok ? QStringLiteral("0x%1").arg(sr3, 2, 16, QLatin1Char('0')).toUpper()
+                                       : QStringLiteral("ERR"))
+                            .arg(stInfo.qeSupported ? QString::number(stInfo.qeEnabled ? 1 : 0)
+                                                    : QStringLiteral("N/A")));
                 }
             }
         }
         else if (probeChip.busPinoutMode() == PinoutMode::I2c)
         {
-            bool acked = false;
-            if (ProgrammerProtocol::i2cProbe(m_transport, probeChip.devAddr7b, acked, &err))
+            QVector<uint8_t> ackedAddrs;
+            if (ProgrammerProtocol::i2cScanBus(m_transport, ackedAddrs, &err))
             {
-                val = probeChip.devAddr7b;
-                ok = acked;
-                summary = acked
-                              ? QStringLiteral("I2C 0x%1 ACK").arg(probeChip.devAddr7b, 2, 16, QLatin1Char('0')).toUpper()
-                              : QStringLiteral("I2C 0x%1 NACK (check pull-ups & VREF)")
-                                    .arg(probeChip.devAddr7b, 2, 16, QLatin1Char('0'))
-                                    .toUpper();
+                if (!ackedAddrs.isEmpty())
+                {
+                    ok = true;
+                    val = ackedAddrs.contains(probeChip.devAddr7b) ? probeChip.devAddr7b : 0U;
+                    if (val == 0U)
+                    {
+                        for (uint8_t a : ackedAddrs)
+                        {
+                            if (a >= 0x50U && a <= 0x57U)
+                            {
+                                val = a;
+                                break;
+                            }
+                        }
+                    }
+                    if (val == 0U)
+                    {
+                        val = ackedAddrs.first();
+                    }
+
+                    QStringList hexList;
+                    hexList.reserve(ackedAddrs.size());
+                    for (uint8_t a : ackedAddrs)
+                    {
+                        hexList.push_back(
+                            QStringLiteral("0x%1").arg(a, 2, 16, QLatin1Char('0')).toUpper());
+                    }
+                    summary = QStringLiteral("I2C ACK: %1 (%2 device(s))")
+                                  .arg(hexList.join(QStringLiteral(", ")))
+                                  .arg(ackedAddrs.size());
+                    AppLog::instance().info(
+                        QStringLiteral("Flash"),
+                        QStringLiteral("I2C bus scan @ %1 Hz: %2").arg(clkHz).arg(summary));
+                }
+                else
+                {
+                    ok = false;
+                    val = 0U;
+                    summary =
+                        QStringLiteral("No I2C device ACK on 0x08..0x77 (check pull-ups & VREF)");
+                    AppLog::instance().warning(QStringLiteral("Flash"), summary);
+                }
             }
             else
             {
@@ -852,7 +899,7 @@ public slots:
             uint8_t sr1Before = 0U;
             uint8_t sr2Before = 0U;
             if (!ProgrammerProtocol::spiUnlockProtection(
-                    m_transport, mfgId, &wasProtected, &sr1Before, &sr2Before, &err))
+                    m_transport, mfgId, &wasProtected, &sr1Before, &sr2Before, 0xFFU, &err))
             {
                 ok = false;
             }
@@ -860,11 +907,17 @@ public slots:
             {
                 if (wasProtected)
                 {
+                    uint8_t sr1After = 0U;
+                    uint8_t sr2After = 0U;
+                    (void)ProgrammerProtocol::spiReadStatusReg(m_transport, 0x05U, sr1After, nullptr);
+                    (void)ProgrammerProtocol::spiReadStatusReg(m_transport, 0x35U, sr2After, nullptr);
                     AppLog::instance().info(
                         QStringLiteral("Flash"),
-                        QStringLiteral("Cleared SPI write protection before erase (SR1=0x%1, SR2=0x%2)")
+                        QStringLiteral("Cleared SPI write protection before erase (SR1: 0x%1->0x%2, SR2: 0x%3->0x%4)")
                             .arg(sr1Before, 2, 16, QLatin1Char('0'))
+                            .arg(sr1After, 2, 16, QLatin1Char('0'))
                             .arg(sr2Before, 2, 16, QLatin1Char('0'))
+                            .arg(sr2After, 2, 16, QLatin1Char('0'))
                             .toUpper());
                 }
                 ok = ProgrammerProtocol::spiErase(
@@ -1015,17 +1068,23 @@ public slots:
             uint8_t sr1Before = 0U;
             uint8_t sr2Before = 0U;
             if (!ProgrammerProtocol::spiUnlockProtection(
-                    m_transport, mfgId, &wasProtected, &sr1Before, &sr2Before, &err))
+                    m_transport, mfgId, &wasProtected, &sr1Before, &sr2Before, 0xFFU, &err))
             {
                 ok = false;
             }
             else if (wasProtected)
             {
+                uint8_t sr1After = 0U;
+                uint8_t sr2After = 0U;
+                (void)ProgrammerProtocol::spiReadStatusReg(m_transport, 0x05U, sr1After, nullptr);
+                (void)ProgrammerProtocol::spiReadStatusReg(m_transport, 0x35U, sr2After, nullptr);
                 AppLog::instance().info(
                     QStringLiteral("Flash"),
-                    QStringLiteral("Cleared SPI write protection before write (SR1=0x%1, SR2=0x%2)")
+                    QStringLiteral("Cleared SPI write protection before write (SR1: 0x%1->0x%2, SR2: 0x%3->0x%4)")
                         .arg(sr1Before, 2, 16, QLatin1Char('0'))
+                        .arg(sr1After, 2, 16, QLatin1Char('0'))
                         .arg(sr2Before, 2, 16, QLatin1Char('0'))
+                        .arg(sr2After, 2, 16, QLatin1Char('0'))
                         .toUpper());
             }
 
@@ -1314,6 +1373,400 @@ public slots:
             speed, elapsed);
     }
 
+    void handleFlashReadStatusRegs(const ChipEntry &chip, quint32 clkHz)
+    {
+        ProgrammerProtocol::SpiStatusRegInfo info;
+        if (chip.category != ChipCategory::SpiFlash)
+        {
+            emit flashStatusRegsReadFinished(
+                false, info,
+                QCoreApplication::translate(
+                    "CherryLink::FlashPage",
+                    "Status registers (SR1/SR2/SR3) & QE are only supported on 25/SPI Flash"));
+            return;
+        }
+        QString err;
+        if (!beginFlashTask(chip, clkHz, err))
+        {
+            emit flashStatusRegsReadFinished(false, info, err);
+            return;
+        }
+        const bool ok = ProgrammerProtocol::spiReadStatusAll(m_transport, info, &err);
+        endFlashTask(chip, !ok, false);
+        if (ok)
+        {
+            const QString msg =
+                QStringLiteral("JEDEC 0x%1 | SR1=0x%2, SR2=%3, SR3=%4 | QE=%5 (QER=%6)")
+                    .arg(info.jedecId, 6, 16, QLatin1Char('0'))
+                    .toUpper()
+                    .arg(info.sr1, 2, 16, QLatin1Char('0'))
+                    .toUpper()
+                    .arg(info.sr2Valid
+                             ? QStringLiteral("0x%1").arg(info.sr2, 2, 16, QLatin1Char('0')).toUpper()
+                             : QStringLiteral("N/A"))
+                    .arg(info.sr3Valid
+                             ? QStringLiteral("0x%1").arg(info.sr3, 2, 16, QLatin1Char('0')).toUpper()
+                             : QStringLiteral("N/A"))
+                    .arg(info.qeSupported ? QString::number(info.qeEnabled ? 1 : 0)
+                                          : QStringLiteral("N/A"))
+                    .arg(info.sfdpQer);
+            AppLog::instance().info(QStringLiteral("Flash"),
+                                    QStringLiteral("Read status registers: %1").arg(msg));
+            emit flashStatusRegsReadFinished(true, info, msg);
+        }
+        else
+        {
+            AppLog::instance().warning(
+                QStringLiteral("Flash"),
+                QStringLiteral("Read status registers failed (%1): %2").arg(chip.name, err));
+            emit flashStatusRegsReadFinished(false, info, err);
+        }
+    }
+
+    void handleFlashWriteStatusRegs(const ChipEntry &chip, quint32 clkHz,
+                                    bool writeSr1, quint8 sr1Val,
+                                    bool writeSr2, quint8 sr2Val,
+                                    bool writeSr3, quint8 sr3Val,
+                                    bool volatileOnly)
+    {
+        ProgrammerProtocol::SpiStatusRegInfo readback;
+        if (chip.category != ChipCategory::SpiFlash)
+        {
+            emit flashStatusRegsWriteFinished(
+                false, readback,
+                QCoreApplication::translate(
+                    "CherryLink::FlashPage",
+                    "Status registers (SR1/SR2/SR3) & QE are only supported on 25/SPI Flash"));
+            return;
+        }
+        QString err;
+        if (!beginFlashTask(chip, clkHz, err))
+        {
+            emit flashStatusRegsWriteFinished(false, readback, err);
+            return;
+        }
+        uint8_t mfgId = static_cast<uint8_t>((chip.jedecId >> 16) & 0xFFU);
+        if (mfgId == 0U)
+        {
+            uint32_t liveJedec = 0U;
+            if (ProgrammerProtocol::spiReadJedecId(m_transport, liveJedec, nullptr))
+            {
+                mfgId = static_cast<uint8_t>((liveJedec >> 16) & 0xFFU);
+            }
+        }
+        const bool ok = ProgrammerProtocol::spiWriteStatusRegs(
+            m_transport, mfgId, 0xFFU, writeSr1, sr1Val, writeSr2, sr2Val, writeSr3, sr3Val,
+            volatileOnly, &readback, &err);
+        endFlashTask(chip, !ok, false);
+        if (ok)
+        {
+            const QString msg =
+                QStringLiteral("Updated status registers (%1): SR1=0x%2, SR2=%3, SR3=%4, QE=%5")
+                    .arg(volatileOnly ? QStringLiteral("volatile 0x50")
+                                      : QStringLiteral("non-volatile 0x06"))
+                    .arg(readback.sr1, 2, 16, QLatin1Char('0'))
+                    .toUpper()
+                    .arg(readback.sr2Valid
+                             ? QStringLiteral("0x%1").arg(readback.sr2, 2, 16, QLatin1Char('0')).toUpper()
+                             : QStringLiteral("N/A"))
+                    .arg(readback.sr3Valid
+                             ? QStringLiteral("0x%1").arg(readback.sr3, 2, 16, QLatin1Char('0')).toUpper()
+                             : QStringLiteral("N/A"))
+                    .arg(readback.qeSupported ? QString::number(readback.qeEnabled ? 1 : 0)
+                                              : QStringLiteral("N/A"));
+            AppLog::instance().info(QStringLiteral("Flash"), msg);
+            emit flashStatusRegsWriteFinished(true, readback, msg);
+        }
+        else
+        {
+            AppLog::instance().warning(
+                QStringLiteral("Flash"),
+                QStringLiteral("Write status registers failed (%1): %2").arg(chip.name, err));
+            emit flashStatusRegsWriteFinished(false, readback, err);
+        }
+    }
+
+    void handleFlashReadSecurity(const ChipEntry &chip, quint32 clkHz)
+    {
+        if (chip.category != ChipCategory::SpiFlash)
+        {
+            emit flashSecurityReadFinished(
+                false, QByteArray(), {},
+                QCoreApplication::translate(
+                    "CherryLink::FlashPage",
+                    "UID & Security Registers are only supported on 25/SPI Flash"));
+            return;
+        }
+        QString err;
+        if (!beginFlashTask(chip, clkHz, err))
+        {
+            emit flashSecurityReadFinished(false, QByteArray(), {}, err);
+            return;
+        }
+        QByteArray uid;
+        bool ok = ProgrammerProtocol::spiReadUniqueId(m_transport, uid, &err);
+        QVector<QByteArray> regs;
+        if (ok)
+        {
+            for (uint8_t idx = 1U; idx <= 3U; ++idx)
+            {
+                QByteArray regData;
+                if (!ProgrammerProtocol::spiReadSecurityReg(m_transport, idx, 256U, regData, &err))
+                {
+                    ok = false;
+                    break;
+                }
+                regs.push_back(regData);
+            }
+        }
+        endFlashTask(chip, !ok, false);
+        if (ok)
+        {
+            const QString msg = QStringLiteral("UID: %1 | Read Security Reg 1..3 (256 B each)")
+                                    .arg(QString::fromLatin1(uid.left(8).toHex(' ').toUpper()));
+            AppLog::instance().info(QStringLiteral("Flash"), msg);
+            emit flashSecurityReadFinished(true, uid, regs, msg);
+        }
+        else
+        {
+            AppLog::instance().warning(
+                QStringLiteral("Flash"),
+                QStringLiteral("Read UID/Security Reg failed (%1): %2").arg(chip.name, err));
+            emit flashSecurityReadFinished(false, uid, regs, err);
+        }
+    }
+
+    void handleFlashEraseSecurityReg(const ChipEntry &chip, quint32 clkHz, quint8 regIndex)
+    {
+        if (chip.category != ChipCategory::SpiFlash)
+        {
+            emit flashSecurityOpFinished(
+                false,
+                QCoreApplication::translate(
+                    "CherryLink::FlashPage",
+                    "UID & Security Registers are only supported on 25/SPI Flash"));
+            return;
+        }
+        QString err;
+        if (!beginFlashTask(chip, clkHz, err))
+        {
+            emit flashSecurityOpFinished(false, err);
+            return;
+        }
+        const bool ok = ProgrammerProtocol::spiEraseSecurityReg(m_transport, regIndex, &err);
+        endFlashTask(chip, !ok, false);
+        if (ok)
+        {
+            const QString msg = QStringLiteral("Erased Security Register #%1").arg(regIndex);
+            AppLog::instance().info(QStringLiteral("Flash"), msg);
+            emit flashSecurityOpFinished(true, msg);
+        }
+        else
+        {
+            AppLog::instance().warning(QStringLiteral("Flash"), err);
+            emit flashSecurityOpFinished(false, err);
+        }
+    }
+
+    void handleFlashWriteSecurityReg(const ChipEntry &chip, quint32 clkHz, quint8 regIndex,
+                                     const QByteArray &data)
+    {
+        if (chip.category != ChipCategory::SpiFlash)
+        {
+            emit flashSecurityOpFinished(
+                false,
+                QCoreApplication::translate(
+                    "CherryLink::FlashPage",
+                    "UID & Security Registers are only supported on 25/SPI Flash"));
+            return;
+        }
+        QString err;
+        if (!beginFlashTask(chip, clkHz, err))
+        {
+            emit flashSecurityOpFinished(false, err);
+            return;
+        }
+        const bool ok = ProgrammerProtocol::spiWriteSecurityReg(m_transport, regIndex, data, &err);
+        endFlashTask(chip, !ok, false);
+        if (ok)
+        {
+            const QString msg =
+                QStringLiteral("Programmed & verified Security Register #%1 (%2 bytes)")
+                    .arg(regIndex)
+                    .arg(data.size());
+            AppLog::instance().info(QStringLiteral("Flash"), msg);
+            emit flashSecurityOpFinished(true, msg);
+        }
+        else
+        {
+            AppLog::instance().warning(QStringLiteral("Flash"), err);
+            emit flashSecurityOpFinished(false, err);
+        }
+    }
+
+    bool ensureBusDebugSession(PinoutMode mode, uint32_t clkHz, QString &errOut)
+    {
+        if (m_busyOperation)
+        {
+            errOut = QStringLiteral("Hardware is busy with another operation");
+            return false;
+        }
+        if (state() == DeviceState::Disconnected || !m_transport.isOpen())
+        {
+            errOut = QStringLiteral("No CherryLink device connected");
+            return false;
+        }
+        if (m_transport.openedDeviceInfo().isBootloader)
+        {
+            errOut = QStringLiteral("Device is in Bootloader mode");
+            return false;
+        }
+        if (!m_busDebugActive && state() != DeviceState::Idle)
+        {
+            errOut = QStringLiteral("Device must return to Idle before Bus Debug");
+            return false;
+        }
+        const PinoutMode targetMode =
+            (mode == PinoutMode::I2c) ? PinoutMode::I2c : PinoutMode::Spi;
+        if (m_busDebugActive && m_busDebugMode == targetMode && m_busDebugClkHz == clkHz)
+        {
+            return true;
+        }
+        if (m_busDebugActive)
+        {
+            (void)DapProtocol::exitProgMode(m_transport, nullptr);
+            m_busDebugActive = false;
+            m_busDebugMode = PinoutMode::Idle;
+            m_busDebugClkHz = 0U;
+        }
+
+        const DapProtocol::ProgBusMode protoBus =
+            (targetMode == PinoutMode::I2c) ? DapProtocol::ProgBusI2c : DapProtocol::ProgBusSpi;
+        uint32_t actualHz = 0U;
+        if (!DapProtocol::enterProgMode(m_transport, protoBus, 0U, clkHz, &actualHz, &errOut))
+        {
+            setState(DeviceState::Idle, PinoutMode::Idle);
+            return false;
+        }
+        m_busDebugActive = true;
+        m_busDebugMode = targetMode;
+        m_busDebugClkHz = clkHz;
+        setState(DeviceState::FlashMode, targetMode);
+        return true;
+    }
+
+    void handleBusDebugClose()
+    {
+        if (!m_busDebugActive)
+        {
+            emit busDebugClosed();
+            return;
+        }
+        if (m_transport.isOpen())
+        {
+            (void)DapProtocol::exitProgMode(m_transport, nullptr);
+        }
+        m_busDebugActive = false;
+        m_busDebugMode = PinoutMode::Idle;
+        m_busDebugClkHz = 0U;
+        if (state() != DeviceState::Disconnected)
+        {
+            setState(DeviceState::Idle, PinoutMode::Idle);
+        }
+        emit busDebugClosed();
+    }
+
+    void handleBusDebugSpiXfer(quint32 clkHz, bool keepCs, const QByteArray &txData, quint16 rxLen)
+    {
+        QString err;
+        if (!ensureBusDebugSession(PinoutMode::Spi, clkHz, err))
+        {
+            emit busDebugXferFinished(false, QByteArray(), err);
+            return;
+        }
+        QByteArray rxData;
+        if (!ProgrammerProtocol::spiXfer(m_transport, keepCs, txData, rxLen, rxData, &err))
+        {
+            emit busDebugXferFinished(false, QByteArray(), err);
+            return;
+        }
+        emit busDebugXferFinished(
+            true, rxData,
+            QStringLiteral("SPI XFER OK (TX %1 B, RX %2 B, CS=%3)")
+                .arg(txData.size())
+                .arg(rxData.size())
+                .arg(keepCs ? QStringLiteral("KEEP_LOW") : QStringLiteral("HIGH")));
+    }
+
+    void handleBusDebugI2cXfer(quint32 clkHz, quint8 dev7b, const QByteArray &txData, quint16 rxLen)
+    {
+        QString err;
+        if (!ensureBusDebugSession(PinoutMode::I2c, clkHz, err))
+        {
+            emit busDebugXferFinished(false, QByteArray(), err);
+            return;
+        }
+        QByteArray rxData;
+        if (!ProgrammerProtocol::i2cXfer(m_transport, dev7b, txData, rxLen, rxData, &err))
+        {
+            emit busDebugXferFinished(false, QByteArray(), err);
+            return;
+        }
+        emit busDebugXferFinished(
+            true, rxData,
+            QStringLiteral("I2C 0x%1 ACK (TX %2 B, RX %3 B)")
+                .arg(dev7b, 2, 16, QLatin1Char('0'))
+                .toUpper()
+                .arg(txData.size())
+                .arg(rxData.size()));
+    }
+
+    void handleI2cScanBus(quint32 clkHz)
+    {
+        QString err;
+        QVector<quint8> addrs;
+        if (!ensureBusDebugSession(PinoutMode::I2c, clkHz, err))
+        {
+            emit i2cScanBusFinished(false, addrs, err);
+            return;
+        }
+        QVector<uint8_t> found;
+        if (!ProgrammerProtocol::i2cScanBus(m_transport, found, &err))
+        {
+            emit i2cScanBusFinished(false, addrs, err);
+            return;
+        }
+        addrs.reserve(found.size());
+        for (uint8_t a : found)
+        {
+            addrs.push_back(a);
+        }
+        emit i2cScanBusFinished(
+            true, addrs,
+            found.isEmpty() ? QStringLiteral("No I2C device ACK on 0x08..0x77")
+                            : QStringLiteral("Found %1 I2C device(s)").arg(found.size()));
+    }
+
+    void handleBusDebugSetPin(PinoutMode busMode, quint32 clkHz, quint8 pinMask, quint8 pinVal)
+    {
+        QString err;
+        if (!ensureBusDebugSession(busMode, clkHz, err))
+        {
+            emit busDebugPinFinished(false, err);
+            return;
+        }
+        if (!ProgrammerProtocol::setPin(m_transport, pinMask, pinVal, &err))
+        {
+            emit busDebugPinFinished(false, err);
+            return;
+        }
+        emit busDebugPinFinished(
+            true, QStringLiteral("SET_PIN OK (mask=0x%1, val=0x%2)")
+                      .arg(pinMask, 2, 16, QLatin1Char('0'))
+                      .arg(pinVal, 2, 16, QLatin1Char('0'))
+                      .toUpper());
+    }
+
     void handleIsdIdentify(const IsdProgOptions &opts)
     {
         QString err;
@@ -1358,6 +1811,13 @@ public slots:
             emit isdEraseFinished(false, err);
             return;
         }
+        if (!ProgrammerProtocol::isdStopAndWaitIdle(m_transport, 1000U, &err))
+        {
+            endIsdTask(true, false);
+            emit isdProgress(0U, 1U, err);
+            emit isdEraseFinished(false, err);
+            return;
+        }
         emit isdProgress(
             0, 1,
             chipErase
@@ -1394,11 +1854,11 @@ public slots:
         }
 
         const uint32_t totalLen = static_cast<uint32_t>(data.size());
-        bool ok = true;
+        bool ok = ProgrammerProtocol::isdStopAndWaitIdle(m_transport, 1000U, &err);
         bool streamErr = false;
         uint32_t devCrc = 0U;
 
-        if (opts.chipEraseBeforeWrite)
+        if (ok && opts.chipEraseBeforeWrite)
         {
             emit isdProgress(
                 0, totalLen,
@@ -1406,8 +1866,17 @@ public slots:
             ok = ProgrammerProtocol::isdChipErase(m_transport, 15000U, &err);
         }
 
+        if (ok && opts.useHardwareRdy)
+        {
+            ok = ProgrammerProtocol::isdEnableRdyPin(m_transport, &err);
+        }
+
         if (ok)
         {
+            uint8_t st = 0U;
+            uint8_t intr = 0U;
+            (void)ProgrammerProtocol::isdReadInt(m_transport, st, intr, nullptr);
+
             const uint8_t wrFlags = static_cast<uint8_t>(
                 (opts.useHardwareRdy ? static_cast<uint8_t>(ProgrammerProtocol::IsdFlagWaitRdy)
                                      : static_cast<uint8_t>(ProgrammerProtocol::IsdFlagFlowDelay)) |
@@ -1426,6 +1895,10 @@ public slots:
                 },
                 &m_isdAbortFlag, &err);
             streamErr = !ok;
+            if (ok)
+            {
+                (void)ProgrammerProtocol::isdReadInt(m_transport, st, intr, nullptr);
+            }
         }
 
         const uint32_t hostCrc = ProgrammerProtocol::calcIeeeCrc32(
@@ -1470,6 +1943,15 @@ public slots:
         QString err;
         if (!beginIsdTask(opts, true, err))
         {
+            emit isdReadFinished(false, QByteArray(), 0U, err);
+            return;
+        }
+
+        if (!ProgrammerProtocol::isdStopAndWaitIdle(m_transport, 1000U, &err) ||
+            (opts.useHardwareRdy && !ProgrammerProtocol::isdEnableRdyPin(m_transport, &err)))
+        {
+            endIsdTask(true, false);
+            emit isdProgress(0, length, err);
             emit isdReadFinished(false, QByteArray(), 0U, err);
             return;
         }
@@ -1523,6 +2005,14 @@ public slots:
         const uint32_t hostCrc = ProgrammerProtocol::calcIeeeCrc32(
             reinterpret_cast<const uint8_t *>(expectedData.constData()),
             static_cast<size_t>(expectedData.size()));
+        if (!ProgrammerProtocol::isdStopAndWaitIdle(m_transport, 1000U, &err) ||
+            (opts.useHardwareRdy && !ProgrammerProtocol::isdEnableRdyPin(m_transport, &err)))
+        {
+            endIsdTask(true, false);
+            emit isdProgress(0, totalLen, err);
+            emit isdVerifyFinished(false, hostCrc, 0U, err);
+            return;
+        }
         const uint8_t rdFlags = opts.useHardwareRdy ? ProgrammerProtocol::IsdFlagWaitRdy
                                                     : ProgrammerProtocol::IsdFlagFlowDelay;
         const uint16_t rdDelay = opts.useHardwareRdy ? 0U : opts.addrDelayUs;
@@ -1619,12 +2109,21 @@ public slots:
             break;
         }
         case IsdControlAction::PlayVp:
-            ok = ProgrammerProtocol::isdPlayVp(m_transport, index, waitRdy, &err);
+        {
+            QByteArray pathReg;
+            if (ProgrammerProtocol::isdReadCfgReg(m_transport, 0x02U, 1U, pathReg, false, nullptr) &&
+                !pathReg.isEmpty() && static_cast<uint8_t>(pathReg[0]) == 0x00U)
+            {
+                const QByteArray val(1, static_cast<char>(0x44U));
+                (void)ProgrammerProtocol::isdWriteCfgReg(m_transport, 0x02U, val, false, nullptr);
+            }
+            ok = ProgrammerProtocol::isdPlayVp(m_transport, index, false, &err);
             summary = ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
                                                        "PLAY_VP(0xA6, idx=%1) sent")
                                .arg(index)
                          : err;
             break;
+        }
         case IsdControlAction::ExeVm:
             ok = ProgrammerProtocol::isdExeVm(m_transport, index, waitRdy, &err);
             summary = ok ? QCoreApplication::translate("CherryLink::Isd2360Page",
@@ -1700,6 +2199,19 @@ signals:
                            double speedKBps, double elapsedSec);
     void flashOperationFinished(bool ok, const QString &message, double speedKBps,
                                 double elapsedSec);
+    void flashStatusRegsReadFinished(bool ok,
+                                     const CherryLink::ProgrammerProtocol::SpiStatusRegInfo &info,
+                                     const QString &message);
+    void flashStatusRegsWriteFinished(bool ok,
+                                      const CherryLink::ProgrammerProtocol::SpiStatusRegInfo &info,
+                                      const QString &message);
+    void i2cScanBusFinished(bool ok, const QVector<quint8> &addrs, const QString &message);
+    void flashSecurityReadFinished(bool ok, const QByteArray &uid, const QVector<QByteArray> &secRegs,
+                                   const QString &message);
+    void flashSecurityOpFinished(bool ok, const QString &message);
+    void busDebugXferFinished(bool ok, const QByteArray &rxData, const QString &message);
+    void busDebugPinFinished(bool ok, const QString &message);
+    void busDebugClosed();
 
     void isdProgress(quint32 done, quint32 total, const QString &stage);
     void isdIdentifyFinished(bool ok, const CherryLink::ProgrammerProtocol::IsdChipId &id,
@@ -1774,6 +2286,10 @@ private:
     }
     bool beginFlashTask(const ChipEntry &chip, uint32_t clkHz, QString &errOut)
     {
+        if (m_busDebugActive)
+        {
+            handleBusDebugClose();
+        }
         if (m_busyOperation || state() != DeviceState::Idle || !m_transport.isOpen())
         {
             errOut = QStringLiteral("Device must be connected and Idle before programmer operation");
@@ -2290,6 +2806,9 @@ private:
 
     void handleDeviceRemoved()
     {
+        m_busDebugActive = false;
+        m_busDebugMode = PinoutMode::Idle;
+        m_busDebugClkHz = 0U;
         m_transport.close();
         {
             QMutexLocker lock(&m_mutex);
@@ -2364,6 +2883,9 @@ private:
     bool m_internalLocked = false;
     bool m_externalLocked = false;
     bool m_busyOperation = false;
+    bool m_busDebugActive = false;
+    PinoutMode m_busDebugMode = PinoutMode::Idle;
+    uint32_t m_busDebugClkHz = 0U;
     UsbDeviceInfo m_activeInfo;
     DeviceIdentity m_identity;
     QString m_lastPermErrKey;
@@ -2400,6 +2922,9 @@ void DeviceManager::registerMetaTypes()
     qRegisterMetaType<IsdProgOptions>("CherryLink::IsdProgOptions");
     qRegisterMetaType<IsdControlAction>("CherryLink::IsdControlAction");
     qRegisterMetaType<ProgrammerProtocol::IsdChipId>("CherryLink::ProgrammerProtocol::IsdChipId");
+    qRegisterMetaType<ProgrammerProtocol::SpiStatusRegInfo>("CherryLink::ProgrammerProtocol::SpiStatusRegInfo");
+    qRegisterMetaType<QVector<quint8>>("QVector<quint8>");
+    qRegisterMetaType<QVector<QByteArray>>("QVector<QByteArray>");
 }
 
 bool DeviceManager::matchesUsbTarget(const UsbDeviceInfo &candidate,
@@ -2464,6 +2989,22 @@ DeviceManager::DeviceManager(QObject *parent)
             Qt::QueuedConnection);
     connect(m_worker, &Worker::flashOperationFinished, this,
             &DeviceManager::flashOperationFinished, Qt::QueuedConnection);
+    connect(m_worker, &Worker::flashStatusRegsReadFinished, this,
+            &DeviceManager::flashStatusRegsReadFinished, Qt::QueuedConnection);
+    connect(m_worker, &Worker::flashStatusRegsWriteFinished, this,
+            &DeviceManager::flashStatusRegsWriteFinished, Qt::QueuedConnection);
+    connect(m_worker, &Worker::i2cScanBusFinished, this, &DeviceManager::i2cScanBusFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::flashSecurityReadFinished, this,
+            &DeviceManager::flashSecurityReadFinished, Qt::QueuedConnection);
+    connect(m_worker, &Worker::flashSecurityOpFinished, this,
+            &DeviceManager::flashSecurityOpFinished, Qt::QueuedConnection);
+    connect(m_worker, &Worker::busDebugXferFinished, this, &DeviceManager::busDebugXferFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::busDebugPinFinished, this, &DeviceManager::busDebugPinFinished,
+            Qt::QueuedConnection);
+    connect(m_worker, &Worker::busDebugClosed, this, &DeviceManager::busDebugClosed,
+            Qt::QueuedConnection);
     connect(m_worker, &Worker::isdProgress, this, &DeviceManager::isdProgress,
             Qt::QueuedConnection);
     connect(m_worker, &Worker::isdIdentifyFinished, this, &DeviceManager::isdIdentifyFinished,
@@ -2672,6 +3213,133 @@ void DeviceManager::runFlashBlankCheck(const ChipEntry &chip, quint32 clkHz)
             m_worker,
             [this, chip, clkHz]() { m_worker->handleFlashBlankCheck(chip, clkHz); },
             Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runFlashReadStatusRegs(const ChipEntry &chip, quint32 clkHz)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, chip, clkHz]() { m_worker->handleFlashReadStatusRegs(chip, clkHz); },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runFlashWriteStatusRegs(const ChipEntry &chip, quint32 clkHz,
+                                            bool writeSr1, quint8 sr1Val,
+                                            bool writeSr2, quint8 sr2Val,
+                                            bool writeSr3, quint8 sr3Val,
+                                            bool volatileOnly)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, chip, clkHz, writeSr1, sr1Val, writeSr2, sr2Val, writeSr3, sr3Val,
+             volatileOnly]() {
+                m_worker->handleFlashWriteStatusRegs(chip, clkHz, writeSr1, sr1Val, writeSr2, sr2Val,
+                                                     writeSr3, sr3Val, volatileOnly);
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runI2cScanBus(quint32 clkHz)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker, [this, clkHz]() { m_worker->handleI2cScanBus(clkHz); }, Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runFlashReadSecurity(const ChipEntry &chip, quint32 clkHz)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, chip, clkHz]() { m_worker->handleFlashReadSecurity(chip, clkHz); },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runFlashEraseSecurityReg(const ChipEntry &chip, quint32 clkHz, quint8 regIndex)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, chip, clkHz, regIndex]() {
+                m_worker->handleFlashEraseSecurityReg(chip, clkHz, regIndex);
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runFlashWriteSecurityReg(const ChipEntry &chip, quint32 clkHz, quint8 regIndex,
+                                             const QByteArray &data)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, chip, clkHz, regIndex, data]() {
+                m_worker->handleFlashWriteSecurityReg(chip, clkHz, regIndex, data);
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runBusDebugSpiXfer(quint32 clkHz, bool keepCs, const QByteArray &txData,
+                                       quint16 rxLen)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, clkHz, keepCs, txData, rxLen]() {
+                m_worker->handleBusDebugSpiXfer(clkHz, keepCs, txData, rxLen);
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runBusDebugI2cXfer(quint32 clkHz, quint8 dev7b, const QByteArray &txData,
+                                       quint16 rxLen)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, clkHz, dev7b, txData, rxLen]() {
+                m_worker->handleBusDebugI2cXfer(clkHz, dev7b, txData, rxLen);
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runBusDebugSetPin(PinoutMode busMode, quint32 clkHz, quint8 pinMask,
+                                      quint8 pinVal)
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, busMode, clkHz, pinMask, pinVal]() {
+                m_worker->handleBusDebugSetPin(busMode, clkHz, pinMask, pinVal);
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void DeviceManager::runBusDebugClose()
+{
+    if (m_workerThread->isRunning())
+    {
+        QMetaObject::invokeMethod(m_worker, &Worker::handleBusDebugClose, Qt::QueuedConnection);
     }
 }
 

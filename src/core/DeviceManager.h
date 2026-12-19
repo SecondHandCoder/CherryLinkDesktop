@@ -84,6 +84,22 @@ public slots:
     void runFlashVerify(const CherryLink::ChipEntry &chip, quint32 clkHz,
                         const QByteArray &expectedData, quint32 startAddr = 0U);
     void runFlashBlankCheck(const CherryLink::ChipEntry &chip, quint32 clkHz);
+    void runFlashReadStatusRegs(const CherryLink::ChipEntry &chip, quint32 clkHz);
+    void runFlashWriteStatusRegs(const CherryLink::ChipEntry &chip, quint32 clkHz,
+                                 bool writeSr1, quint8 sr1Val,
+                                 bool writeSr2, quint8 sr2Val,
+                                 bool writeSr3, quint8 sr3Val,
+                                 bool volatileOnly);
+    void runI2cScanBus(quint32 clkHz);
+    void runFlashReadSecurity(const CherryLink::ChipEntry &chip, quint32 clkHz);
+    void runFlashEraseSecurityReg(const CherryLink::ChipEntry &chip, quint32 clkHz, quint8 regIndex);
+    void runFlashWriteSecurityReg(const CherryLink::ChipEntry &chip, quint32 clkHz, quint8 regIndex,
+                                  const QByteArray &data);
+    void runBusDebugSpiXfer(quint32 clkHz, bool keepCs, const QByteArray &txData, quint16 rxLen);
+    void runBusDebugI2cXfer(quint32 clkHz, quint8 dev7b, const QByteArray &txData, quint16 rxLen);
+    void runBusDebugSetPin(CherryLink::PinoutMode busMode, quint32 clkHz, quint8 pinMask,
+                           quint8 pinVal);
+    void runBusDebugClose();
     void requestAbortFlashOperation();
     void setExternalOperationLocked(bool locked);
 
@@ -126,6 +142,19 @@ signals:
                            double speedKBps, double elapsedSec);
     void flashOperationFinished(bool ok, const QString &message, double speedKBps,
                                 double elapsedSec);
+    void flashStatusRegsReadFinished(bool ok,
+                                     const CherryLink::ProgrammerProtocol::SpiStatusRegInfo &info,
+                                     const QString &message);
+    void flashStatusRegsWriteFinished(bool ok,
+                                      const CherryLink::ProgrammerProtocol::SpiStatusRegInfo &info,
+                                      const QString &message);
+    void i2cScanBusFinished(bool ok, const QVector<quint8> &addrs, const QString &message);
+    void flashSecurityReadFinished(bool ok, const QByteArray &uid, const QVector<QByteArray> &secRegs,
+                                   const QString &message);
+    void flashSecurityOpFinished(bool ok, const QString &message);
+    void busDebugXferFinished(bool ok, const QByteArray &rxData, const QString &message);
+    void busDebugPinFinished(bool ok, const QString &message);
+    void busDebugClosed();
 
     void isdProgress(quint32 done, quint32 total, const QString &stage);
     void isdIdentifyFinished(bool ok, const CherryLink::ProgrammerProtocol::IsdChipId &id,
@@ -156,3 +185,4 @@ private:
 Q_DECLARE_METATYPE(CherryLink::IsdProgOptions)
 Q_DECLARE_METATYPE(CherryLink::IsdControlAction)
 Q_DECLARE_METATYPE(CherryLink::ProgrammerProtocol::IsdChipId)
+Q_DECLARE_METATYPE(CherryLink::ProgrammerProtocol::SpiStatusRegInfo)

@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QMetaType>
 #include <QString>
+#include <QVector>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -40,6 +41,23 @@ public:
         bool supportsNative4BProg = false;
         bool supportsNative4BSectorErase = false;
         bool supportsNative4BBlockErase = false;
+        uint8_t qer = 0xFFU; // JESD216 BFPT DWORD 15 bits [22:20]; 0xFF = unknown
+    };
+
+    struct SpiStatusRegInfo
+    {
+        uint32_t jedecId = 0U;
+        uint8_t sfdpQer = 0xFFU;
+        uint8_t sr1 = 0U;
+        uint8_t sr2 = 0U;
+        uint8_t sr3 = 0U;
+        bool sr1Valid = false;
+        bool sr2Valid = false;
+        bool sr3Valid = false;
+        bool qeSupported = false;
+        bool qeInSr1Bit6 = false;
+        bool qeEnabled = false;
+        bool isProtected = false;
     };
     static constexpr uint8_t kVendorCmdProg = 0x82U;
     static constexpr uint8_t kCmdTransferAbort = 0x07U;
@@ -119,6 +137,15 @@ public:
         uint32_t flashSizeBytes = 0;
     };
 
+    struct BufferDiffEntry
+    {
+        uint32_t offset = 0U;
+        uint8_t a = 0U;
+        uint8_t b = 0U;
+        bool aValid = false;
+        bool bValid = false;
+    };
+
     enum MwOp : uint8_t
     {
         MwEwen = 0U,
@@ -135,6 +162,10 @@ public:
     static uint32_t updateIeeeCrc32(uint32_t runningCrc, const uint8_t *data, size_t len);
     static uint32_t calcIeeeCrc32(const uint8_t *data, size_t len);
     static uint32_t calcConstantByteIeeeCrc32(uint32_t totalLen, uint8_t fillByte = 0xFFU);
+    static uint32_t calcByteSum32(const uint8_t *data, size_t len);
+    static uint32_t diffBuffers(const QByteArray &a, const QByteArray &b,
+                                QVector<BufferDiffEntry> &entriesOut,
+                                uint32_t maxEntries = 2048U);
 
     // Pure request packet builders (exact packed layout per PROTOCOL.md)
     static QByteArray buildSetPinReq(uint8_t pinMask, uint8_t pinVal);
@@ -194,14 +225,33 @@ public:
                             QString *errorOut = nullptr);
     static bool spiReadStatusReg(UsbBulkTransport &transport, uint8_t cmd, uint8_t &srOut,
                                  QString *errorOut = nullptr);
-    static uint8_t spiSr1ProtectMask(uint8_t manufacturerId);
+    static bool spiHasQeInSr1Bit6(uint8_t manufacturerId, uint8_t sfdpQer = 0xFFU);
+    static uint8_t spiSr1ProtectMask(uint8_t manufacturerId, uint8_t sfdpQer = 0xFFU);
     static bool isSpiStatusProtected(uint8_t manufacturerId, uint8_t sr1,
-                                     uint8_t sr2 = 0U, bool sr2Valid = false);
+                                     uint8_t sr2 = 0U, bool sr2Valid = false,
+                                     uint8_t sfdpQer = 0xFFU);
+    static void spiDecodeStatusInfo(uint32_t jedecId, uint8_t sfdpQer,
+                                    uint8_t sr1, bool sr1Valid,
+                                    uint8_t sr2, bool sr2Valid,
+                                    uint8_t sr3, bool sr3Valid,
+                                    SpiStatusRegInfo &out);
+    static bool spiReadStatusAll(UsbBulkTransport &transport, SpiStatusRegInfo &infoOut,
+                                 QString *errorOut = nullptr);
+    static bool spiWriteStatusRegs(UsbBulkTransport &transport,
+                                   uint8_t manufacturerId,
+                                   uint8_t sfdpQer,
+                                   bool writeSr1, uint8_t targetSr1,
+                                   bool writeSr2, uint8_t targetSr2,
+                                   bool writeSr3, uint8_t targetSr3,
+                                   bool volatileOnly,
+                                   SpiStatusRegInfo *readbackOut = nullptr,
+                                   QString *errorOut = nullptr);
     static bool spiUnlockProtection(UsbBulkTransport &transport,
                                     uint8_t manufacturerId = 0U,
                                     bool *wasProtectedOut = nullptr,
                                     uint8_t *sr1BeforeOut = nullptr,
                                     uint8_t *sr2BeforeOut = nullptr,
+                                    uint8_t sfdpQer = 0xFFU,
                                     QString *errorOut = nullptr);
     static bool parseSfdpTables(const QByteArray &headerAndParamHeaders,
                                 const QByteArray &bfptData,
@@ -231,10 +281,23 @@ public:
     static bool spiCrc32(UsbBulkTransport &transport, uint8_t readOp, uint8_t addrBytes,
                          uint8_t dummyBytes, uint32_t addr, uint32_t totalLen,
                          uint32_t &crcOut, QString *errorOut = nullptr, int timeoutMs = 60000);
+    static uint32_t spiSecurityRegAddr(uint8_t regIndex);
+    static bool spiReadUniqueId(UsbBulkTransport &transport, QByteArray &uidOut,
+                                QString *errorOut = nullptr);
+    static bool spiReadSecurityReg(UsbBulkTransport &transport, uint8_t regIndex, uint16_t len,
+                                   QByteArray &dataOut, QString *errorOut = nullptr);
+    static bool spiEraseSecurityReg(UsbBulkTransport &transport, uint8_t regIndex,
+                                    QString *errorOut = nullptr);
+    static bool spiWriteSecurityReg(UsbBulkTransport &transport, uint8_t regIndex,
+                                    const QByteArray &data, QString *errorOut = nullptr);
 
     // 24xx I2C
+    static bool i2cXfer(UsbBulkTransport &transport, uint8_t dev7b, const QByteArray &txData,
+                        uint16_t rxLen, QByteArray &rxOut, QString *errorOut = nullptr);
     static bool i2cProbe(UsbBulkTransport &transport, uint8_t dev7b, bool &ackedOut,
                          QString *errorOut = nullptr);
+    static bool i2cScanBus(UsbBulkTransport &transport, QVector<uint8_t> &ackedAddrsOut,
+                           QString *errorOut = nullptr);
     static bool i2cReadRange(UsbBulkTransport &transport, uint8_t dev7b, uint8_t addrBytes,
                              uint8_t blkBits, uint32_t memAddr, uint32_t totalLen,
                              QByteArray &dataOut, const ProgressCb &progress = {},
@@ -282,6 +345,8 @@ public:
                            QString *errorOut = nullptr);
     static bool isdSimpleCmd(UsbBulkTransport &transport, uint8_t cmd, bool waitRdy = true,
                              QString *errorOut = nullptr);
+    static bool isdStopAndWaitIdle(UsbBulkTransport &transport, uint32_t timeoutMs = 1000,
+                                     QString *errorOut = nullptr);
     static bool isdPowerUpAndInit(UsbBulkTransport &transport, bool useHardwareRdy,
                                   QString *errorOut = nullptr);
     static bool isdReadId(UsbBulkTransport &transport, IsdChipId &idOut, bool waitRdy = true,
@@ -296,6 +361,7 @@ public:
     static bool isdWriteCfgReg(UsbBulkTransport &transport, uint8_t regAddr,
                                const QByteArray &vals, bool waitRdy = true,
                                QString *errorOut = nullptr);
+    static bool isdEnableRdyPin(UsbBulkTransport &transport, QString *errorOut = nullptr);
     static bool isdPlayVp(UsbBulkTransport &transport, uint16_t vpIndex, bool waitRdy = true,
                           QString *errorOut = nullptr);
     static bool isdExeVm(UsbBulkTransport &transport, uint16_t vmIndex, bool waitRdy = true,

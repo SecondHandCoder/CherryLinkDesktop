@@ -1289,6 +1289,106 @@ QVector<int16_t> Isd2360Codec::resampleMono(const QVector<int16_t> &input,
     return out;
 }
 
+QVector<int16_t> Isd2360Codec::normalizePcm(const QVector<int16_t> &input,
+                                            double targetDbfs,
+                                            double *appliedGainDbOut)
+{
+    if (appliedGainDbOut)
+    {
+        *appliedGainDbOut = 0.0;
+    }
+    if (input.isEmpty())
+    {
+        return input;
+    }
+
+    int32_t peak = 0;
+    for (int16_t s : input)
+    {
+        const int32_t absVal = (s < 0) ? -static_cast<int32_t>(s) : static_cast<int32_t>(s);
+        if (absVal > peak)
+        {
+            peak = absVal;
+        }
+    }
+    if (peak <= 0)
+    {
+        return input;
+    }
+
+    const double targetPeak = 32767.0 * std::pow(10.0, targetDbfs / 20.0);
+    const double scale = targetPeak / static_cast<double>(peak);
+    if (appliedGainDbOut)
+    {
+        *appliedGainDbOut = 20.0 * std::log10(scale);
+    }
+
+    QVector<int16_t> out(input.size());
+    for (int i = 0; i < input.size(); ++i)
+    {
+        out[i] = clampI16(static_cast<int32_t>(std::llround(static_cast<double>(input[i]) * scale)));
+    }
+    return out;
+}
+
+QVector<int16_t> Isd2360Codec::trimSilencePcm(const QVector<int16_t> &input,
+                                              uint32_t sampleRate,
+                                              double thresholdDbfs,
+                                              int keepMarginMs,
+                                              int *trimmedSamplesOut)
+{
+    if (trimmedSamplesOut)
+    {
+        *trimmedSamplesOut = 0;
+    }
+    if (input.isEmpty())
+    {
+        return input;
+    }
+
+    const int32_t thresh = qMax<int32_t>(
+        1, static_cast<int32_t>(std::llround(32767.0 * std::pow(10.0, thresholdDbfs / 20.0))));
+
+    int first = -1;
+    int last = -1;
+    for (int i = 0; i < input.size(); ++i)
+    {
+        const int32_t absVal =
+            (input[i] < 0) ? -static_cast<int32_t>(input[i]) : static_cast<int32_t>(input[i]);
+        if (absVal >= thresh)
+        {
+            if (first < 0)
+            {
+                first = i;
+            }
+            last = i;
+        }
+    }
+
+    if (first < 0 || last < first)
+    {
+        return input;
+    }
+
+    const int marginSamples =
+        (sampleRate > 0 && keepMarginMs > 0)
+            ? static_cast<int>((static_cast<uint64_t>(sampleRate) * static_cast<uint64_t>(keepMarginMs)) /
+                               1000ULL)
+            : 0;
+    const int keptStart = qMax(0, first - marginSamples);
+    const int keptEnd = qMin(input.size() - 1, last + marginSamples);
+    const int keptCount = keptEnd - keptStart + 1;
+    if (trimmedSamplesOut)
+    {
+        *trimmedSamplesOut = input.size() - keptCount;
+    }
+    if (keptStart == 0 && keptEnd == input.size() - 1)
+    {
+        return input;
+    }
+    return input.mid(keptStart, keptCount);
+}
+
 bool Isd2360Codec::encodeVp(const QVector<int16_t> &monoPcmAtTargetRate,
                             IsdSampleRate sr,
                             IsdCompression comp,
@@ -1326,17 +1426,28 @@ bool Isd2360Codec::encodeVp(const QVector<int16_t> &monoPcmAtTargetRate,
     {
         const int chunkLim = chunkLimitForCompand(fmtCode);
         const bool ulawFix = (fmtCode == 0x10 || fmtCode == 0x11 || fmtCode == 0x14 || fmtCode == 0x15);
+        uint8_t lastPcm12LowByte = 0U;
         int offset = 0;
         while (offset < nTotal)
         {
             const int cnt = qMin(chunkLim, nTotal - offset);
             bw.flushOnChunkEnd(ulawFix);
+            if (fmtCode == 0x1BU && offset > 0)
+            {
+                // Official ISD_VPE2360 pads 1 byte after each 2726-sample (4089-byte) PCM12 chunk
+                // so every full chunk payload aligns to 4090 bytes (4091 bytes including chunk header).
+                encodedOut.append(static_cast<char>(lastPcm12LowByte));
+            }
             encodedOut.append(static_cast<char>(srBits | fmtCode));
 
             QVector<uint16_t> codes;
             QVector<int16_t> recon;
             computeCompandCodes(monoPcmAtTargetRate, offset, cnt, fmtCode, codes, recon);
             writeCompandCodes(bw, codes, fmtCode);
+            if (fmtCode == 0x1BU && !codes.isEmpty())
+            {
+                lastPcm12LowByte = static_cast<uint8_t>(codes.last() & 0xFFU);
+            }
             offset += cnt;
         }
         // Official ISD-VPE omits partial trailing byte at end of VP for sub-byte compand
@@ -1574,6 +1685,11 @@ bool Isd2360Codec::decodeVp(const QByteArray &encodedVp, DecodedVp &out, QString
             const int maxSamplesByBytes = (chunkAvail * 8) / bits;
             decodeCompandChunk(br, qMin(chunkLim, maxSamplesByBytes), f, out.pcm);
             pos += chunkMaxBytes;
+            if (f == 0x1BU && pos < size)
+            {
+                // Skip 1 inter-chunk alignment pad byte emitted for PCM 12-bit (4089 + 1 = 4090 bytes)
+                ++pos;
+            }
         }
         return !out.pcm.isEmpty();
     }

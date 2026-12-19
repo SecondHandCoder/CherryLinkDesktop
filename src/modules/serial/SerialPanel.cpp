@@ -6,9 +6,13 @@
 #include "core/DeviceManager.h"
 #include "modules/serial/PrintfLogView.h"
 #include "modules/serial/SerialController.h"
+#include "modules/serial/SerialFileTransferDialog.h"
+#include "modules/serial/SerialProtocolHelpers.h"
+#include "modules/serial/SerialWaveformWidget.h"
 #include "modules/serial/Vt100TerminalWidget.h"
 #include "widgets/SvgIconHelper.h"
 
+#include <QAbstractItemView>
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
@@ -17,15 +21,23 @@
 #include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QIntValidator>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QSettings>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -34,6 +46,24 @@ namespace CherryLink
 namespace
 {
 constexpr int kMaxPausedBufferBytes = 4 * 1024 * 1024;
+
+void populateLineEndingCombo(QComboBox *combo)
+{
+    combo->addItem(QStringLiteral("None"), static_cast<int>(SerialLineEnding::None));
+    combo->addItem(QStringLiteral("\\n"), static_cast<int>(SerialLineEnding::Lf));
+    combo->addItem(QStringLiteral("\\r\\n"), static_cast<int>(SerialLineEnding::CrLf));
+    combo->addItem(QStringLiteral("\\r"), static_cast<int>(SerialLineEnding::Cr));
+    combo->setCurrentIndex(2);
+}
+
+void populateChecksumCombo(QComboBox *combo)
+{
+    combo->addItem(QString(), static_cast<int>(SerialChecksumMode::None));
+    combo->addItem(QString(), static_cast<int>(SerialChecksumMode::Crc16ModbusLe));
+    combo->addItem(QString(), static_cast<int>(SerialChecksumMode::Crc16ModbusBe));
+    combo->addItem(QString(), static_cast<int>(SerialChecksumMode::Sum8));
+    combo->addItem(QString(), static_cast<int>(SerialChecksumMode::Xor8));
+}
 } // namespace
 
 SerialPanel::SerialPanel(QWidget *parent)
@@ -41,6 +71,7 @@ SerialPanel::SerialPanel(QWidget *parent)
     , m_logBuffer(std::make_unique<SerialLogBuffer>(100000))
     , m_controller(new SerialController(this))
     , m_repeatTimer(new QTimer(this))
+    , m_reconnectTimer(new QTimer(this))
 {
     setMinimumSize(640, 420);
 
@@ -48,7 +79,7 @@ SerialPanel::SerialPanel(QWidget *parent)
     rootLayout->setContentsMargins(16, 14, 16, 12);
     rootLayout->setSpacing(10);
 
-    // 1. Page header + mode/encoding + Pop-out / Dock-in button
+    // 1. Page header + mode/encoding + Quick Cmds + Pop-out / Dock-in button
     auto *headerRow = new QHBoxLayout();
     headerRow->setSpacing(10);
 
@@ -63,7 +94,7 @@ SerialPanel::SerialPanel(QWidget *parent)
     titleCol->addWidget(m_subtitleLabel);
 
     m_modeCombo = new QComboBox(this);
-    m_modeCombo->addItems({QString(), QString()});
+    m_modeCombo->addItems({QString(), QString(), QString()});
 
     m_encodingCombo = new QComboBox(this);
     m_encodingCombo->addItems({QStringLiteral("UTF-8"),
@@ -71,32 +102,39 @@ SerialPanel::SerialPanel(QWidget *parent)
                                QStringLiteral("ASCII"),
                                QStringLiteral("HEX")});
 
+    m_quickCmdToggleBtn = new QPushButton(this);
+    m_quickCmdToggleBtn->setCheckable(true);
+
     m_popoutBtn = new QPushButton(this);
     m_popoutBtn->setIconSize(QSize(16, 16));
 
     headerRow->addLayout(titleCol, 1);
     headerRow->addWidget(m_modeCombo);
     headerRow->addWidget(m_encodingCombo);
+    headerRow->addWidget(m_quickCmdToggleBtn);
     headerRow->addWidget(m_popoutBtn);
     rootLayout->addLayout(headerRow);
 
-    // 2. Port & serial parameter card
+    // 2. Port & serial parameter card (2 compact rows so 640px floating window never clips)
     m_connCard = new QFrame(this);
     m_connCard->setObjectName(QStringLiteral("CardPanel"));
-    auto *connLayout = new QHBoxLayout(m_connCard);
-    connLayout->setContentsMargins(12, 8, 12, 8);
-    connLayout->setSpacing(6);
+    auto *connCardLayout = new QVBoxLayout(m_connCard);
+    connCardLayout->setContentsMargins(12, 8, 12, 8);
+    connCardLayout->setSpacing(6);
+
+    auto *connRow1 = new QHBoxLayout();
+    connRow1->setSpacing(6);
 
     m_portLabel = new QLabel(m_connCard);
     m_portCombo = new QComboBox(m_connCard);
-    m_portCombo->setMinimumWidth(148);
+    m_portCombo->setMinimumWidth(140);
     m_portCombo->setSizeAdjustPolicy(QComboBox::AdjustToContentsOnFirstShow);
     m_refreshBtn = new QPushButton(m_connCard);
 
     m_baudLabel = new QLabel(m_connCard);
     m_baudCombo = new QComboBox(m_connCard);
     m_baudCombo->setEditable(true);
-    m_baudCombo->setMinimumWidth(96);
+    m_baudCombo->setMinimumWidth(92);
     m_baudCombo->addItems({QStringLiteral("115200"),
                            QStringLiteral("921600"),
                            QStringLiteral("1500000"),
@@ -127,43 +165,54 @@ SerialPanel::SerialPanel(QWidget *parent)
     m_dtrCheck->setChecked(false);
     m_rtsCheck = new QCheckBox(QStringLiteral("RTS"), m_connCard);
     m_rtsCheck->setChecked(false);
+    m_autoReconnectCheck = new QCheckBox(m_connCard);
+    m_autoReconnectCheck->setChecked(true);
 
+    connRow1->addWidget(m_portLabel);
+    connRow1->addWidget(m_portCombo, 1);
+    connRow1->addWidget(m_refreshBtn);
+    connRow1->addWidget(m_baudLabel);
+    connRow1->addWidget(m_baudCombo);
+    connRow1->addWidget(m_formatLabel);
+    connRow1->addWidget(m_dataBitsCombo);
+    connRow1->addWidget(m_parityCombo);
+    connRow1->addWidget(m_stopBitsCombo);
+    connRow1->addWidget(m_dtrCheck);
+    connRow1->addWidget(m_rtsCheck);
+    connRow1->addWidget(m_autoReconnectCheck);
+    connCardLayout->addLayout(connRow1);
+
+    auto *connRow2 = new QHBoxLayout();
+    connRow2->setSpacing(6);
     m_openBtn = new QPushButton(m_connCard);
     updateButtonStyle(m_openBtn, QStringLiteral("primary"));
+    m_fileXferBtn = new QPushButton(m_connCard);
+    m_fileXferBtn->setEnabled(false);
     m_pauseRxBtn = new QPushButton(m_connCard);
     m_pauseRxBtn->setCheckable(true);
     m_clearBtn = new QPushButton(m_connCard);
     m_saveBtn = new QPushButton(m_connCard);
 
-    connLayout->addWidget(m_portLabel);
-    connLayout->addWidget(m_portCombo);
-    connLayout->addWidget(m_refreshBtn);
-    connLayout->addSpacing(2);
-    connLayout->addWidget(m_baudLabel);
-    connLayout->addWidget(m_baudCombo);
-    connLayout->addSpacing(2);
-    connLayout->addWidget(m_formatLabel);
-    connLayout->addWidget(m_dataBitsCombo);
-    connLayout->addWidget(m_parityCombo);
-    connLayout->addWidget(m_stopBitsCombo);
-    connLayout->addSpacing(4);
-    connLayout->addWidget(m_dtrCheck);
-    connLayout->addWidget(m_rtsCheck);
-    connLayout->addStretch(1);
-    connLayout->addWidget(m_openBtn);
-    connLayout->addWidget(m_pauseRxBtn);
-    connLayout->addWidget(m_clearBtn);
-    connLayout->addWidget(m_saveBtn);
+    connRow2->addStretch(1);
+    connRow2->addWidget(m_openBtn);
+    connRow2->addWidget(m_fileXferBtn);
+    connRow2->addWidget(m_pauseRxBtn);
+    connRow2->addWidget(m_clearBtn);
+    connRow2->addWidget(m_saveBtn);
+    connCardLayout->addLayout(connRow2);
     rootLayout->addWidget(m_connCard);
 
-    // 3. Main Log / VT100 Terminal card
-    m_viewCard = new QFrame(this);
+    // 3. Main splitter: Printf/VT100/Waveform view + collapsible Quick Commands panel
+    m_mainSplitter = new QSplitter(Qt::Horizontal, this);
+    m_mainSplitter->setChildrenCollapsible(false);
+
+    m_viewCard = new QFrame(m_mainSplitter);
     m_viewCard->setObjectName(QStringLiteral("CardPanel"));
     auto *cardLayout = new QVBoxLayout(m_viewCard);
     cardLayout->setContentsMargins(10, 8, 10, 10);
     cardLayout->setSpacing(8);
 
-    // Sub-toolbar stacked between Printf controls & VT100 controls
+    // Sub-toolbar stacked between Printf / VT100 / Waveform controls
     m_toolbarStack = new QStackedWidget(m_viewCard);
     m_toolbarStack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
@@ -200,8 +249,35 @@ SerialPanel::SerialPanel(QWidget *parent)
     vtTbLayout->addStretch(1);
     vtTbLayout->addWidget(m_vtHintLabel);
 
+    auto *waveToolbar = new QWidget(m_toolbarStack);
+    auto *waveTbLayout = new QHBoxLayout(waveToolbar);
+    waveTbLayout->setContentsMargins(0, 0, 0, 0);
+    waveTbLayout->setSpacing(8);
+    m_waveProtoLabel = new QLabel(waveToolbar);
+    m_waveProtoCombo = new QComboBox(waveToolbar);
+    m_waveProtoCombo->addItem(QStringLiteral("FireWater (Text)"),
+                              static_cast<int>(WaveformProtocol::FireWater));
+    m_waveProtoCombo->addItem(QStringLiteral("JustFloat (Binary)"),
+                              static_cast<int>(WaveformProtocol::JustFloat));
+    m_wavePointsLabel = new QLabel(waveToolbar);
+    m_wavePointsSpin = new QSpinBox(waveToolbar);
+    m_wavePointsSpin->setRange(50, 10000);
+    m_wavePointsSpin->setSingleStep(50);
+    m_wavePointsSpin->setValue(500);
+    m_waveAutoYCheck = new QCheckBox(waveToolbar);
+    m_waveAutoYCheck->setChecked(true);
+    m_waveCsvBtn = new QPushButton(waveToolbar);
+    waveTbLayout->addWidget(m_waveProtoLabel);
+    waveTbLayout->addWidget(m_waveProtoCombo);
+    waveTbLayout->addWidget(m_wavePointsLabel);
+    waveTbLayout->addWidget(m_wavePointsSpin);
+    waveTbLayout->addWidget(m_waveAutoYCheck);
+    waveTbLayout->addStretch(1);
+    waveTbLayout->addWidget(m_waveCsvBtn);
+
     m_toolbarStack->addWidget(printfToolbar);
     m_toolbarStack->addWidget(vtToolbar);
+    m_toolbarStack->addWidget(waveToolbar);
     cardLayout->addWidget(m_toolbarStack);
 
     // Framed viewport stack
@@ -214,19 +290,82 @@ SerialPanel::SerialPanel(QWidget *parent)
     m_viewStack = new QStackedWidget(m_terminalFrame);
     m_printfView = new PrintfLogView(m_logBuffer.get(), m_viewStack);
     m_vt100View = new Vt100TerminalWidget(m_viewStack);
+    m_waveformView = new SerialWaveformWidget(m_viewStack);
     m_viewStack->addWidget(m_printfView);
     m_viewStack->addWidget(m_vt100View);
+    m_viewStack->addWidget(m_waveformView);
     termLayout->addWidget(m_viewStack, 1);
 
     cardLayout->addWidget(m_terminalFrame, 1);
-    rootLayout->addWidget(m_viewCard, 1);
 
-    // 4. Transmit card (Display Mode)
+    // Collapsible Quick Commands side panel
+    m_quickCmdPanel = new QFrame(m_mainSplitter);
+    m_quickCmdPanel->setObjectName(QStringLiteral("CardPanel"));
+    m_quickCmdPanel->setMinimumWidth(260);
+    auto *quickLayout = new QVBoxLayout(m_quickCmdPanel);
+    quickLayout->setContentsMargins(10, 8, 10, 10);
+    quickLayout->setSpacing(6);
+
+    m_quickTitleLabel = new QLabel(m_quickCmdPanel);
+    m_quickTitleLabel->setStyleSheet(QStringLiteral("font-weight: 600;"));
+    quickLayout->addWidget(m_quickTitleLabel);
+
+    m_quickTable = new QTableWidget(0, 3, m_quickCmdPanel);
+    m_quickTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_quickTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_quickTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_quickTable->verticalHeader()->setVisible(false);
+    m_quickTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    m_quickTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_quickTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_quickTable->setColumnWidth(0, 82);
+    quickLayout->addWidget(m_quickTable, 1);
+
+    m_quickNameEdit = new QLineEdit(m_quickCmdPanel);
+    m_quickDataEdit = new QLineEdit(m_quickCmdPanel);
+    quickLayout->addWidget(m_quickNameEdit);
+    quickLayout->addWidget(m_quickDataEdit);
+
+    auto *quickOptRow = new QHBoxLayout();
+    quickOptRow->setSpacing(4);
+    m_quickHexCheck = new QCheckBox(QStringLiteral("HEX"), m_quickCmdPanel);
+    m_quickEndingCombo = new QComboBox(m_quickCmdPanel);
+    populateLineEndingCombo(m_quickEndingCombo);
+    m_quickChecksumCombo = new QComboBox(m_quickCmdPanel);
+    populateChecksumCombo(m_quickChecksumCombo);
+    quickOptRow->addWidget(m_quickHexCheck);
+    quickOptRow->addWidget(m_quickEndingCombo);
+    quickOptRow->addWidget(m_quickChecksumCombo, 1);
+    quickLayout->addLayout(quickOptRow);
+
+    auto *quickBtnRow = new QHBoxLayout();
+    quickBtnRow->setSpacing(4);
+    m_quickAddBtn = new QPushButton(m_quickCmdPanel);
+    m_quickDelBtn = new QPushButton(m_quickCmdPanel);
+    m_quickUpBtn = new QPushButton(QStringLiteral("↑"), m_quickCmdPanel);
+    m_quickDownBtn = new QPushButton(QStringLiteral("↓"), m_quickCmdPanel);
+    m_quickUpBtn->setMaximumWidth(32);
+    m_quickDownBtn->setMaximumWidth(32);
+    quickBtnRow->addWidget(m_quickAddBtn);
+    quickBtnRow->addWidget(m_quickDelBtn);
+    quickBtnRow->addStretch(1);
+    quickBtnRow->addWidget(m_quickUpBtn);
+    quickBtnRow->addWidget(m_quickDownBtn);
+    quickLayout->addLayout(quickBtnRow);
+
+    m_mainSplitter->addWidget(m_viewCard);
+    m_mainSplitter->addWidget(m_quickCmdPanel);
+    m_mainSplitter->setStretchFactor(0, 1);
+    m_mainSplitter->setStretchFactor(1, 0);
+    m_mainSplitter->setSizes({760, 290});
+    rootLayout->addWidget(m_mainSplitter, 1);
+
+    // 4. Transmit card (Display & Waveform Mode)
     m_sendCard = new QFrame(this);
     m_sendCard->setObjectName(QStringLiteral("CardPanel"));
     auto *sendLayout = new QHBoxLayout(m_sendCard);
     sendLayout->setContentsMargins(12, 8, 12, 8);
-    sendLayout->setSpacing(8);
+    sendLayout->setSpacing(6);
 
     m_sendEdit = new QLineEdit(m_sendCard);
     m_sendEdit->setClearButtonEnabled(true);
@@ -236,11 +375,9 @@ SerialPanel::SerialPanel(QWidget *parent)
     m_clearHistoryBtn->setProperty("variant", QStringLiteral("ghost"));
     m_hexSendCheck = new QCheckBox(m_sendCard);
     m_lineEndingCombo = new QComboBox(m_sendCard);
-    m_lineEndingCombo->addItem(QStringLiteral("None"), static_cast<int>(SerialLineEnding::None));
-    m_lineEndingCombo->addItem(QStringLiteral("\\n"), static_cast<int>(SerialLineEnding::Lf));
-    m_lineEndingCombo->addItem(QStringLiteral("\\r\\n"), static_cast<int>(SerialLineEnding::CrLf));
-    m_lineEndingCombo->addItem(QStringLiteral("\\r"), static_cast<int>(SerialLineEnding::Cr));
-    m_lineEndingCombo->setCurrentIndex(2); // \r\n default
+    populateLineEndingCombo(m_lineEndingCombo);
+    m_checksumCombo = new QComboBox(m_sendCard);
+    populateChecksumCombo(m_checksumCombo);
 
     m_repeatCheck = new QCheckBox(m_sendCard);
     m_repeatSpin = new QSpinBox(m_sendCard);
@@ -248,7 +385,7 @@ SerialPanel::SerialPanel(QWidget *parent)
     m_repeatSpin->setSingleStep(100);
     m_repeatSpin->setValue(1000);
     m_repeatSpin->setSuffix(QStringLiteral(" ms"));
-    m_repeatSpin->setFixedWidth(106);
+    m_repeatSpin->setFixedWidth(98);
 
     m_sendBtn = new QPushButton(m_sendCard);
     updateButtonStyle(m_sendBtn, QStringLiteral("primary"));
@@ -257,6 +394,7 @@ SerialPanel::SerialPanel(QWidget *parent)
     sendLayout->addWidget(m_clearHistoryBtn);
     sendLayout->addWidget(m_hexSendCheck);
     sendLayout->addWidget(m_lineEndingCombo);
+    sendLayout->addWidget(m_checksumCombo);
     sendLayout->addWidget(m_repeatCheck);
     sendLayout->addWidget(m_repeatSpin);
     sendLayout->addWidget(m_sendBtn);
@@ -280,18 +418,54 @@ SerialPanel::SerialPanel(QWidget *parent)
     // Restore persisted user preferences
     auto &cfg = AppConfig::instance();
     m_baudCombo->setCurrentText(QString::number(cfg.serialBaudRate()));
-    m_modeCombo->setCurrentIndex(cfg.serialDisplayMode());
+    const int fmtPack = cfg.serialFormatIndex();
+    m_dataBitsCombo->setCurrentIndex(qBound(0, (fmtPack >> 8) & 0xF, m_dataBitsCombo->count() - 1));
+    m_parityCombo->setCurrentIndex(qBound(0, (fmtPack >> 4) & 0xF, m_parityCombo->count() - 1));
+    m_stopBitsCombo->setCurrentIndex(qBound(0, fmtPack & 0xF, m_stopBitsCombo->count() - 1));
+    m_modeCombo->setCurrentIndex(qBound(0, cfg.serialDisplayMode(), 2));
     m_encodingCombo->setCurrentIndex(cfg.serialEncoding());
     m_showTxCheck->setChecked(cfg.serialShowTx());
     m_logBuffer->setShowTx(cfg.serialShowTx());
     m_timestampCheck->setChecked(cfg.serialTimestamps());
     m_printfView->setShowTimestamp(cfg.serialTimestamps());
     m_logBuffer->setEncoding(static_cast<SerialEncoding>(cfg.serialEncoding()));
+    m_hexSendCheck->setChecked(cfg.serialHexSend());
+    m_lineEndingCombo->setEnabled(!m_hexSendCheck->isChecked());
+    m_lineEndingCombo->setCurrentIndex(qBound(0, cfg.serialLineEnding(), m_lineEndingCombo->count() - 1));
+    m_checksumCombo->setCurrentIndex(qBound(0, cfg.serialChecksumMode(), m_checksumCombo->count() - 1));
+    m_waveProtoCombo->setCurrentIndex(qBound(0, cfg.serialWaveformProtocol(), m_waveProtoCombo->count() - 1));
+    m_waveformView->setProtocol(static_cast<WaveformProtocol>(m_waveProtoCombo->currentData().toInt()));
+    m_wavePointsSpin->setValue(qBound(100, cfg.serialWaveformWindow(), 10000));
+    m_waveformView->setWindowPoints(m_wavePointsSpin->value());
+
+    QSettings serialSettings(QStringLiteral("SecondHandCoder"), QStringLiteral("CherryLinkDesktop"));
+    const bool showQuick = serialSettings.value(QStringLiteral("Serial/QuickCmdVisible"), false).toBool();
+    m_quickCmdToggleBtn->setChecked(showQuick);
+    m_quickCmdPanel->setVisible(showQuick);
+    m_autoReconnectCheck->setChecked(
+        serialSettings.value(QStringLiteral("Serial/AutoReconnect"), true).toBool());
+
+    m_reconnectTimer->setInterval(600);
+    connect(m_reconnectTimer, &QTimer::timeout, this, &SerialPanel::onReconnectTimerTick);
 
     // Signals wiring
     connect(m_popoutBtn, &QPushButton::clicked, this, &SerialPanel::popoutToggleRequested);
+    connect(m_quickCmdToggleBtn, &QPushButton::toggled, this, [this](bool visible) {
+        m_quickCmdPanel->setVisible(visible);
+        QSettings s(QStringLiteral("SecondHandCoder"), QStringLiteral("CherryLinkDesktop"));
+        s.setValue(QStringLiteral("Serial/QuickCmdVisible"), visible);
+    });
+    connect(m_autoReconnectCheck, &QCheckBox::toggled, this, [this](bool enabled) {
+        QSettings s(QStringLiteral("SecondHandCoder"), QStringLiteral("CherryLinkDesktop"));
+        s.setValue(QStringLiteral("Serial/AutoReconnect"), enabled);
+        if (!enabled)
+        {
+            cancelPendingReconnect();
+        }
+    });
     connect(m_refreshBtn, &QPushButton::clicked, this, &SerialPanel::refreshPorts);
     connect(m_openBtn, &QPushButton::clicked, this, &SerialPanel::togglePortOpen);
+    connect(m_fileXferBtn, &QPushButton::clicked, this, &SerialPanel::openFileTransferDialog);
     connect(m_pauseRxBtn, &QPushButton::toggled, this, &SerialPanel::toggleRxPaused);
     connect(m_clearBtn, &QPushButton::clicked, this, &SerialPanel::clearCurrentView);
     connect(m_saveBtn, &QPushButton::clicked, this, &SerialPanel::saveLogToFile);
@@ -310,6 +484,21 @@ SerialPanel::SerialPanel(QWidget *parent)
         {
             AppConfig::instance().setSerialBaudRate(baud);
         }
+    });
+    auto saveFmt = [this]() {
+        const int pack = ((m_dataBitsCombo->currentIndex() & 0xF) << 8) |
+                         ((m_parityCombo->currentIndex() & 0xF) << 4) |
+                         (m_stopBitsCombo->currentIndex() & 0xF);
+        AppConfig::instance().setSerialFormatIndex(pack);
+    };
+    connect(m_dataBitsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [saveFmt](int) {
+        saveFmt();
+    });
+    connect(m_parityCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [saveFmt](int) {
+        saveFmt();
+    });
+    connect(m_stopBitsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [saveFmt](int) {
+        saveFmt();
     });
 
     connect(m_dtrCheck, &QCheckBox::toggled, m_controller, &SerialController::setDtr);
@@ -341,6 +530,113 @@ SerialPanel::SerialPanel(QWidget *parent)
             m_controller,
             &SerialController::sendData);
 
+    // Waveform toolbar signals
+    connect(m_waveProtoCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int idx) {
+                AppConfig::instance().setSerialWaveformProtocol(idx);
+                m_waveformView->setProtocol(
+                    static_cast<WaveformProtocol>(m_waveProtoCombo->currentData().toInt()));
+            });
+    connect(m_wavePointsSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int pts) {
+        AppConfig::instance().setSerialWaveformWindow(pts);
+        m_waveformView->setWindowPoints(pts);
+    });
+    connect(m_waveAutoYCheck, &QCheckBox::toggled, m_waveformView,
+            &SerialWaveformWidget::setAutoScaleY);
+    connect(m_waveformView, &SerialWaveformWidget::autoScaleYChanged, this, [this](bool enabled) {
+        m_waveAutoYCheck->blockSignals(true);
+        m_waveAutoYCheck->setChecked(enabled);
+        m_waveAutoYCheck->blockSignals(false);
+    });
+    connect(m_waveCsvBtn, &QPushButton::clicked, this, &SerialPanel::onExportWaveformCsv);
+
+    // Quick Commands signals
+    connect(m_quickHexCheck, &QCheckBox::toggled, this, [this](bool hex) {
+        m_quickEndingCombo->setEnabled(!hex);
+    });
+    connect(m_quickTable, &QTableWidget::currentCellChanged, this,
+            [this](int row, int, int, int) {
+                if (row >= 0 && row < m_quickCommands.size())
+                {
+                    const QuickCommandItem &it = m_quickCommands.at(row);
+                    m_quickNameEdit->setText(it.name);
+                    m_quickDataEdit->setText(it.payload);
+                    m_quickHexCheck->setChecked(it.hexMode);
+                    const int endIdx = m_quickEndingCombo->findData(static_cast<int>(it.lineEnding));
+                    if (endIdx >= 0)
+                    {
+                        m_quickEndingCombo->setCurrentIndex(endIdx);
+                    }
+                    const int crcIdx = m_quickChecksumCombo->findData(static_cast<int>(it.checksum));
+                    if (crcIdx >= 0)
+                    {
+                        m_quickChecksumCombo->setCurrentIndex(crcIdx);
+                    }
+                }
+            });
+    connect(m_quickTable, &QTableWidget::cellDoubleClicked, this,
+            [this](int row, int) { sendQuickCommandAt(row); });
+    connect(m_quickAddBtn, &QPushButton::clicked, this, [this]() {
+        const QString dataStr = m_quickDataEdit->text();
+        if (dataStr.trimmed().isEmpty())
+        {
+            return;
+        }
+        QuickCommandItem item;
+        item.name = m_quickNameEdit->text().trimmed();
+        if (item.name.isEmpty())
+        {
+            item.name = dataStr.trimmed().left(14);
+        }
+        item.payload = dataStr;
+        item.hexMode = m_quickHexCheck->isChecked();
+        item.lineEnding =
+            static_cast<SerialLineEnding>(m_quickEndingCombo->currentData().toInt());
+        item.checksum =
+            static_cast<SerialChecksumMode>(m_quickChecksumCombo->currentData().toInt());
+
+        int selRow = m_quickTable->currentRow();
+        if (selRow >= 0 && selRow < m_quickCommands.size() &&
+            m_quickCommands.at(selRow).name == item.name)
+        {
+            m_quickCommands[selRow] = item;
+        }
+        else
+        {
+            m_quickCommands.push_back(item);
+            selRow = m_quickCommands.size() - 1;
+        }
+        saveQuickCommands();
+        refreshQuickCommandsTable(selRow);
+    });
+    connect(m_quickDelBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_quickTable->currentRow();
+        if (row >= 0 && row < m_quickCommands.size())
+        {
+            m_quickCommands.removeAt(row);
+            saveQuickCommands();
+            refreshQuickCommandsTable(qMin(row, static_cast<int>(m_quickCommands.size()) - 1));
+        }
+    });
+    connect(m_quickUpBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_quickTable->currentRow();
+        if (row > 0 && row < m_quickCommands.size())
+        {
+            m_quickCommands.swapItemsAt(row, row - 1);
+            saveQuickCommands();
+            refreshQuickCommandsTable(row - 1);
+        }
+    });
+    connect(m_quickDownBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_quickTable->currentRow();
+        if (row >= 0 && row + 1 < m_quickCommands.size())
+        {
+            m_quickCommands.swapItemsAt(row, row + 1);
+            saveQuickCommands();
+            refreshQuickCommandsTable(row + 1);
+        }
+    });
+
     connect(m_sendBtn, &QPushButton::clicked, this, &SerialPanel::sendManualInput);
     connect(m_sendEdit, &QLineEdit::returnPressed, this, &SerialPanel::sendManualInput);
     connect(m_clearHistoryBtn, &QPushButton::clicked, this, &SerialPanel::clearTxHistory);
@@ -358,6 +654,13 @@ SerialPanel::SerialPanel(QWidget *parent)
             });
     connect(m_hexSendCheck, &QCheckBox::toggled, this, [this](bool hex) {
         m_lineEndingCombo->setEnabled(!hex);
+        AppConfig::instance().setSerialHexSend(hex);
+    });
+    connect(m_lineEndingCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [](int idx) {
+        AppConfig::instance().setSerialLineEnding(idx);
+    });
+    connect(m_checksumCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [](int idx) {
+        AppConfig::instance().setSerialChecksumMode(idx);
     });
     connect(m_repeatCheck, &QCheckBox::toggled, this, [this](bool active) {
         if (!active)
@@ -407,6 +710,8 @@ SerialPanel::SerialPanel(QWidget *parent)
         refreshIcons();
     });
 
+    loadQuickCommands();
+    refreshQuickCommandsTable();
     onModeChanged(m_modeCombo->currentIndex());
     retranslateUi();
     refreshIcons();
@@ -419,6 +724,7 @@ SerialPanel::SerialPanel(QWidget *parent)
 SerialPanel::~SerialPanel()
 {
     m_repeatTimer->stop();
+    m_reconnectTimer->stop();
 }
 
 void SerialPanel::setFloating(bool floating)
@@ -476,11 +782,13 @@ bool SerialPanel::eventFilter(QObject *watched, QEvent *event)
 void SerialPanel::refreshPorts()
 {
     const QString prevPort = m_portCombo->currentData().toString();
+    const QString savedPort = AppConfig::instance().serialLastPort();
     const QString activeUid = DeviceManager::instance().currentIdentity().serialNumber;
     const QVector<SerialPortDescriptor> ports = SerialController::enumeratePorts(activeUid);
 
     m_portCombo->clear();
     int selectedIdx = 0;
+    bool matchedActive = false;
     for (int i = 0; i < ports.size(); ++i)
     {
         const SerialPortDescriptor &p = ports.at(i);
@@ -509,8 +817,14 @@ void SerialPanel::refreshPorts()
         if (p.matchesActiveDevice)
         {
             selectedIdx = i;
+            matchedActive = true;
         }
-        else if (!prevPort.isEmpty() && p.portName == prevPort)
+        else if (!matchedActive && !prevPort.isEmpty() && p.portName == prevPort)
+        {
+            selectedIdx = i;
+        }
+        else if (!matchedActive && prevPort.isEmpty() && !savedPort.isEmpty() &&
+                 p.portName == savedPort)
         {
             selectedIdx = i;
         }
@@ -526,9 +840,19 @@ void SerialPanel::togglePortOpen()
 {
     if (m_portOpen)
     {
+        m_userRequestedClose = true;
+        cancelPendingReconnect();
         stopRepeatSending();
         m_repeatCheck->setChecked(false);
         m_controller->closePort();
+        return;
+    }
+
+    if (m_waitingReconnect)
+    {
+        m_userRequestedClose = true;
+        cancelPendingReconnect();
+        setStatusMessage(tr("Port closed"));
         return;
     }
 
@@ -547,6 +871,7 @@ void SerialPanel::togglePortOpen()
         m_baudCombo->setCurrentText(QStringLiteral("115200"));
     }
     AppConfig::instance().setSerialBaudRate(baud);
+    AppConfig::instance().setSerialLastPort(portName);
 
     SerialSettings settings;
     settings.portName = portName;
@@ -559,18 +884,22 @@ void SerialPanel::togglePortOpen()
     settings.dtr = m_dtrCheck->isChecked();
     settings.rts = m_rtsCheck->isChecked();
 
+    m_userRequestedClose = false;
+    m_lastOpenSettings = settings;
     setStatusMessage(tr("Opening %1...").arg(portName));
     m_controller->openPort(settings);
 }
 
 void SerialPanel::onModeChanged(int index)
 {
-    const bool vtMode = (index == static_cast<int>(SerialDisplayMode::Vt100Mode));
-    AppConfig::instance().setSerialDisplayMode(index);
+    const int safeIdx = qBound(0, index, 2);
+    const bool vtMode = (safeIdx == static_cast<int>(SerialDisplayMode::Vt100Mode));
+    const bool waveMode = (safeIdx == static_cast<int>(SerialDisplayMode::WaveformMode));
+    AppConfig::instance().setSerialDisplayMode(safeIdx);
 
-    m_toolbarStack->setCurrentIndex(vtMode ? 1 : 0);
-    m_viewStack->setCurrentIndex(vtMode ? 1 : 0);
-    m_encodingCombo->setEnabled(!vtMode);
+    m_toolbarStack->setCurrentIndex(safeIdx);
+    m_viewStack->setCurrentIndex(safeIdx);
+    m_encodingCombo->setEnabled(!vtMode && !waveMode);
     m_sendCard->setVisible(!vtMode);
     if (vtMode)
     {
@@ -590,6 +919,10 @@ void SerialPanel::onEncodingChanged(int index)
 
 void SerialPanel::onDataReceived(const QByteArray &chunk)
 {
+    if (m_fileTransferActive)
+    {
+        return;
+    }
     if (m_rxPaused)
     {
         if (m_pausedRxBuffer.size() < kMaxPausedBufferBytes)
@@ -615,10 +948,15 @@ void SerialPanel::onDataReceived(const QByteArray &chunk)
     m_logBuffer->appendBytes(chunk, ts);
     m_vt100View->feedData(chunk);
 
-    if (m_viewStack->currentIndex() == 0)
+    const int curIdx = m_viewStack->currentIndex();
+    if (curIdx == 0)
     {
         m_printfView->notifyBufferUpdated();
         updateFilterStatsLabel();
+    }
+    else if (curIdx == 2)
+    {
+        m_waveformView->feedData(chunk);
     }
 }
 
@@ -627,6 +965,7 @@ void SerialPanel::toggleRxPaused(bool paused)
     m_rxPaused = paused;
     updateButtonStyle(m_pauseRxBtn, paused ? QStringLiteral("warning") : QString());
     m_pauseRxBtn->setText(paused ? tr("Resume RX") : tr("Pause RX"));
+    m_waveformView->setPaused(paused);
 
     if (paused)
     {
@@ -645,6 +984,10 @@ void SerialPanel::toggleRxPaused(bool paused)
         {
             m_printfView->notifyBufferUpdated();
             updateFilterStatsLabel();
+        }
+        else if (m_viewStack->currentIndex() == 2)
+        {
+            m_waveformView->feedData(m_pausedRxBuffer);
         }
         m_pausedRxBuffer.clear();
         m_pausedDroppedBytes = 0;
@@ -673,18 +1016,23 @@ void SerialPanel::updateHistoryButtonState()
 void SerialPanel::onConnectionChanged(bool open, const QString &portName, const QString &detail)
 {
     m_portOpen = open;
-    m_portCombo->setEnabled(!open);
+    m_portCombo->setEnabled(!open && !m_waitingReconnect);
     m_refreshBtn->setEnabled(!open);
     m_baudCombo->setEnabled(!open);
     m_dataBitsCombo->setEnabled(!open);
     m_parityCombo->setEnabled(!open);
     m_stopBitsCombo->setEnabled(!open);
-
-    updateButtonStyle(m_openBtn, open ? QStringLiteral("danger") : QStringLiteral("primary"));
-    m_openBtn->setText(open ? tr("Close") : tr("Open"));
+    m_fileXferBtn->setEnabled(open && !m_fileTransferActive);
 
     if (open)
     {
+        m_wasConnectedOnce = true;
+        m_userRequestedClose = false;
+        m_waitingReconnect = false;
+        m_reconnectTimer->stop();
+        updateButtonStyle(m_openBtn, QStringLiteral("danger"));
+        m_openBtn->setText(tr("Close"));
+
         setStatusMessage(tr("Connected to %1 (%2)").arg(portName, detail));
         AppLog::instance().info(QStringLiteral("Serial"),
                                 QStringLiteral("Opened %1 @ %2").arg(portName, detail));
@@ -693,11 +1041,111 @@ void SerialPanel::onConnectionChanged(bool open, const QString &portName, const 
     {
         stopRepeatSending();
         m_repeatCheck->setChecked(false);
-        if (detail.isEmpty())
+        if (!m_userRequestedClose && m_wasConnectedOnce && m_autoReconnectCheck->isChecked() &&
+            !m_lastOpenSettings.portName.isEmpty())
         {
-            setStatusMessage(tr("Port closed"));
+            m_waitingReconnect = true;
+            m_portCombo->setEnabled(false);
+            updateButtonStyle(m_openBtn, QStringLiteral("warning"));
+            m_openBtn->setText(tr("Cancel Reconnect"));
+            setStatusMessage(tr("Waiting for %1 to reconnect...").arg(m_lastOpenSettings.portName));
+            if (!m_reconnectTimer->isActive())
+            {
+                m_reconnectTimer->start();
+            }
+        }
+        else
+        {
+            m_waitingReconnect = false;
+            m_reconnectTimer->stop();
+            m_portCombo->setEnabled(true);
+            updateButtonStyle(m_openBtn, QStringLiteral("primary"));
+            m_openBtn->setText(tr("Open"));
+            if (detail.isEmpty())
+            {
+                setStatusMessage(tr("Port closed"));
+            }
         }
         AppLog::instance().info(QStringLiteral("Serial"), QStringLiteral("Serial port closed."));
+    }
+}
+
+void SerialPanel::cancelPendingReconnect()
+{
+    if (!m_waitingReconnect && !m_reconnectTimer->isActive())
+    {
+        return;
+    }
+    m_waitingReconnect = false;
+    m_reconnectTimer->stop();
+    m_portCombo->setEnabled(!m_portOpen);
+    updateButtonStyle(m_openBtn, m_portOpen ? QStringLiteral("danger") : QStringLiteral("primary"));
+    m_openBtn->setText(m_portOpen ? tr("Close") : tr("Open"));
+}
+
+void SerialPanel::onReconnectTimerTick()
+{
+    if (!m_waitingReconnect || m_portOpen || m_lastOpenSettings.portName.isEmpty())
+    {
+        m_reconnectTimer->stop();
+        return;
+    }
+    const QVector<SerialPortDescriptor> ports =
+        SerialController::enumeratePorts(DeviceManager::instance().currentIdentity().serialNumber);
+    for (const SerialPortDescriptor &p : ports)
+    {
+        if (p.portName == m_lastOpenSettings.portName)
+        {
+            m_reconnectTimer->stop();
+            setStatusMessage(tr("Reconnecting %1...").arg(m_lastOpenSettings.portName));
+            m_controller->openPort(m_lastOpenSettings);
+            return;
+        }
+    }
+}
+
+void SerialPanel::openFileTransferDialog()
+{
+    if (!m_portOpen)
+    {
+        setStatusMessage(tr("Open a serial port before starting file transfer."), true);
+        return;
+    }
+    stopRepeatSending();
+    m_repeatCheck->setChecked(false);
+    SerialFileTransferDialog dlg(m_controller, this);
+    connect(&dlg, &SerialFileTransferDialog::transferActiveChanged, this, [this](bool active) {
+        m_fileTransferActive = active;
+        m_fileXferBtn->setEnabled(m_portOpen && !active);
+    });
+    dlg.exec();
+    m_fileTransferActive = false;
+    m_fileXferBtn->setEnabled(m_portOpen);
+}
+
+void SerialPanel::onExportWaveformCsv()
+{
+    const QString initDir = AppConfig::instance().lastDir(QStringLiteral("serial"));
+    const QString defaultName =
+        QStringLiteral("cherrylink_wave_%1.csv")
+            .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")));
+    const QString defPath = initDir.isEmpty() ? defaultName : QDir(initDir).filePath(defaultName);
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Export Waveform CSV"), defPath,
+        tr("CSV Files (*.csv);;All Files (*.*)"));
+    if (path.isEmpty())
+    {
+        return;
+    }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("serial"), path);
+    QString err;
+    if (m_waveformView->exportCsv(path, &err))
+    {
+        setStatusMessage(tr("Exported waveform CSV to %1").arg(path));
+    }
+    else
+    {
+        setStatusMessage(tr("Failed to export CSV: %1").arg(err), true);
     }
 }
 
@@ -726,6 +1174,66 @@ void SerialPanel::stopRepeatSending()
     m_sendBtn->setText(tr("Send"));
 }
 
+bool SerialPanel::buildPayloadBytes(const QString &text, bool hexMode, SerialLineEnding ending,
+                                    SerialChecksumMode checksum, QByteArray &outBytes,
+                                    QString &errOut) const
+{
+    outBytes.clear();
+    if (hexMode)
+    {
+        bool ok = false;
+        outBytes = parseHexString(text, &ok, &errOut);
+        if (!ok)
+        {
+            return false;
+        }
+    }
+    else
+    {
+        outBytes = text.toUtf8();
+        if (ending == SerialLineEnding::Lf)
+        {
+            outBytes.append('\n');
+        }
+        else if (ending == SerialLineEnding::CrLf)
+        {
+            outBytes.append("\r\n");
+        }
+        else if (ending == SerialLineEnding::Cr)
+        {
+            outBytes.append('\r');
+        }
+    }
+
+    if (outBytes.isEmpty())
+    {
+        return false;
+    }
+    outBytes = appendSerialChecksum(outBytes, checksum);
+    return true;
+}
+
+bool SerialPanel::transmitSerialPayload(const QByteArray &payload, bool hexDisplay)
+{
+    if (!m_portOpen)
+    {
+        setStatusMessage(tr("Open a serial port before sending data"), true);
+        return false;
+    }
+    if (payload.isEmpty())
+    {
+        return false;
+    }
+    m_controller->sendData(payload);
+    m_logBuffer->appendTxBytes(payload, hexDisplay, QDateTime::currentMSecsSinceEpoch());
+    if (m_viewStack->currentIndex() == 0)
+    {
+        m_printfView->notifyBufferUpdated();
+        updateFilterStatsLabel();
+    }
+    return true;
+}
+
 bool SerialPanel::sendManualInputOnce()
 {
     if (!m_portOpen)
@@ -735,54 +1243,127 @@ bool SerialPanel::sendManualInputOnce()
     }
 
     const QString text = m_sendEdit->text();
+    const bool hex = m_hexSendCheck->isChecked();
+    const auto ending = static_cast<SerialLineEnding>(m_lineEndingCombo->currentData().toInt());
+    const auto checksum =
+        static_cast<SerialChecksumMode>(m_checksumCombo->currentData().toInt());
     QByteArray payload;
-    if (m_hexSendCheck->isChecked())
+    QString err;
+    if (!buildPayloadBytes(text, hex, ending, checksum, payload, err))
     {
-        bool ok = false;
-        QString err;
-        payload = parseHexString(text, &ok, &err);
-        if (!ok)
+        if (!err.isEmpty())
         {
             setStatusMessage(tr("Invalid HEX input: %1").arg(err), true);
-            return false;
         }
-    }
-    else
-    {
-        payload = text.toUtf8();
-        const auto ending = static_cast<SerialLineEnding>(m_lineEndingCombo->currentData().toInt());
-        if (ending == SerialLineEnding::Lf)
-        {
-            payload.append('\n');
-        }
-        else if (ending == SerialLineEnding::CrLf)
-        {
-            payload.append("\r\n");
-        }
-        else if (ending == SerialLineEnding::Cr)
-        {
-            payload.append('\r');
-        }
-    }
-
-    if (payload.isEmpty())
-    {
         return false;
     }
 
-    m_controller->sendData(payload);
-    m_logBuffer->appendTxBytes(payload, m_hexSendCheck->isChecked(),
-                               QDateTime::currentMSecsSinceEpoch());
-    if (m_viewStack->currentIndex() == 0)
+    if (!transmitSerialPayload(payload, hex || checksum != SerialChecksumMode::None))
     {
-        m_printfView->notifyBufferUpdated();
-        updateFilterStatsLabel();
+        return false;
     }
     if (!m_repeatTimer->isActive() && !text.isEmpty())
     {
         recordTxHistory(text);
     }
     return true;
+}
+
+void SerialPanel::loadQuickCommands()
+{
+    m_quickCommands.clear();
+    QSettings s(QStringLiteral("SecondHandCoder"), QStringLiteral("CherryLinkDesktop"));
+    const QByteArray raw = s.value(QStringLiteral("Serial/QuickCommands")).toByteArray();
+    if (raw.isEmpty())
+    {
+        m_quickCommands = {
+            {QStringLiteral("AT Test"), QStringLiteral("AT"), false, SerialLineEnding::CrLf,
+             SerialChecksumMode::None},
+            {QStringLiteral("Modbus Read 0x0000"), QStringLiteral("01 03 00 00 00 01"), true,
+             SerialLineEnding::None, SerialChecksumMode::Crc16ModbusLe},
+            {QStringLiteral("Help / ?"), QStringLiteral("help"), false, SerialLineEnding::Lf,
+             SerialChecksumMode::None},
+        };
+        return;
+    }
+    const QJsonArray arr = QJsonDocument::fromJson(raw).array();
+    for (const QJsonValue &v : arr)
+    {
+        const QJsonObject o = v.toObject();
+        QuickCommandItem item;
+        item.name = o.value(QStringLiteral("name")).toString();
+        item.payload = o.value(QStringLiteral("payload")).toString();
+        item.hexMode = o.value(QStringLiteral("hexMode")).toBool(false);
+        item.lineEnding =
+            static_cast<SerialLineEnding>(o.value(QStringLiteral("lineEnding")).toInt(2));
+        item.checksum =
+            static_cast<SerialChecksumMode>(o.value(QStringLiteral("checksum")).toInt(0));
+        if (!item.name.isEmpty())
+        {
+            m_quickCommands.push_back(item);
+        }
+    }
+}
+
+void SerialPanel::saveQuickCommands() const
+{
+    QJsonArray arr;
+    for (const QuickCommandItem &it : m_quickCommands)
+    {
+        QJsonObject o;
+        o[QStringLiteral("name")] = it.name;
+        o[QStringLiteral("payload")] = it.payload;
+        o[QStringLiteral("hexMode")] = it.hexMode;
+        o[QStringLiteral("lineEnding")] = static_cast<int>(it.lineEnding);
+        o[QStringLiteral("checksum")] = static_cast<int>(it.checksum);
+        arr.append(o);
+    }
+    QSettings s(QStringLiteral("SecondHandCoder"), QStringLiteral("CherryLinkDesktop"));
+    s.setValue(QStringLiteral("Serial/QuickCommands"),
+               QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+void SerialPanel::refreshQuickCommandsTable(int selectRow)
+{
+    m_quickTable->setRowCount(m_quickCommands.size());
+    for (int i = 0; i < m_quickCommands.size(); ++i)
+    {
+        const QuickCommandItem &it = m_quickCommands.at(i);
+        m_quickTable->setItem(i, 0, new QTableWidgetItem(it.name));
+        QString desc = it.payload;
+        if (it.hexMode)
+        {
+            desc.prepend(QStringLiteral("[HEX] "));
+        }
+        m_quickTable->setItem(i, 1, new QTableWidgetItem(desc));
+
+        auto *btn = new QPushButton(tr("Send"), m_quickTable);
+        btn->setMaximumWidth(54);
+        connect(btn, &QPushButton::clicked, this, [this, i]() { sendQuickCommandAt(i); });
+        m_quickTable->setCellWidget(i, 2, btn);
+    }
+    if (selectRow >= 0 && selectRow < m_quickTable->rowCount())
+    {
+        m_quickTable->selectRow(selectRow);
+    }
+}
+
+void SerialPanel::sendQuickCommandAt(int row)
+{
+    if (row < 0 || row >= m_quickCommands.size())
+    {
+        return;
+    }
+    const QuickCommandItem &it = m_quickCommands.at(row);
+    QByteArray payload;
+    QString err;
+    if (!buildPayloadBytes(it.payload, it.hexMode, it.lineEnding, it.checksum, payload, err))
+    {
+        setStatusMessage(err.isEmpty() ? tr("Quick command payload is empty.") : err, true);
+        return;
+    }
+    (void)transmitSerialPayload(payload,
+                                it.hexMode || it.checksum != SerialChecksumMode::None);
 }
 
 void SerialPanel::sendManualInput()
@@ -827,9 +1408,14 @@ void SerialPanel::clearCurrentView()
 {
     m_pausedRxBuffer.clear();
     m_pausedDroppedBytes = 0;
-    if (m_viewStack->currentIndex() == 1)
+    const int idx = m_viewStack->currentIndex();
+    if (idx == 1)
     {
         m_vt100View->clearScreen();
+    }
+    else if (idx == 2)
+    {
+        m_waveformView->clearData();
     }
     else
     {
@@ -841,24 +1427,32 @@ void SerialPanel::clearCurrentView()
 
 void SerialPanel::saveLogToFile()
 {
+    if (m_viewStack->currentIndex() == 2)
+    {
+        onExportWaveformCsv();
+        return;
+    }
     if (m_logBuffer->totalLineCount() == 0)
     {
         setStatusMessage(tr("No log data to save"), true);
         return;
     }
 
+    const QString initDir = AppConfig::instance().lastDir(QStringLiteral("serial"));
     const QString defaultName =
         QStringLiteral("cherrylink_serial_%1.log")
             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")));
+    const QString defPath = initDir.isEmpty() ? defaultName : QDir(initDir).filePath(defaultName);
     const QString path = QFileDialog::getSaveFileName(
         this,
         tr("Save Serial Log"),
-        defaultName,
+        defPath,
         tr("Log Files (*.log *.txt);;All Files (*.*)"));
     if (path.isEmpty())
     {
         return;
     }
+    AppConfig::instance().setLastDirFromFile(QStringLiteral("serial"), path);
 
     QString err;
     const bool filteredOnly = m_logBuffer->isFilterActive();
@@ -958,13 +1552,18 @@ void SerialPanel::retranslateUi()
 
     m_modeCombo->setItemText(0, tr("Display Mode"));
     m_modeCombo->setItemText(1, tr("VT100 Terminal"));
+    m_modeCombo->setItemText(2, tr("Waveform Plotter"));
+    m_quickCmdToggleBtn->setText(tr("Quick Cmds"));
     m_popoutBtn->setText(m_floating ? tr("Dock to Main Window") : tr("Pop Out Window"));
 
     m_portLabel->setText(tr("Port:"));
     m_refreshBtn->setText(tr("Refresh"));
     m_baudLabel->setText(tr("Baud:"));
     m_formatLabel->setText(tr("Format:"));
-    m_openBtn->setText(m_portOpen ? tr("Close") : tr("Open"));
+    m_autoReconnectCheck->setText(tr("Auto Reconnect"));
+    m_openBtn->setText(m_portOpen ? tr("Close")
+                                  : (m_waitingReconnect ? tr("Cancel Reconnect") : tr("Open")));
+    m_fileXferBtn->setText(tr("Send File"));
     m_pauseRxBtn->setText(m_rxPaused ? tr("Resume RX") : tr("Pause RX"));
     m_clearBtn->setText(tr("Clear"));
     m_saveBtn->setText(tr("Save Log"));
@@ -977,6 +1576,28 @@ void SerialPanel::retranslateUi()
     m_vtResetBtn->setText(tr("Reset VT100"));
     m_vtHintLabel->setText(tr("Interactive ANSI shell  |  Copy: Ctrl+Shift+C  Paste: Ctrl+Shift+V"));
 
+    m_waveProtoLabel->setText(tr("Protocol:"));
+    m_wavePointsLabel->setText(tr("Window:"));
+    m_waveAutoYCheck->setText(tr("Auto Y"));
+    m_waveCsvBtn->setText(tr("Export CSV"));
+
+    m_quickTitleLabel->setText(tr("Quick Commands"));
+    m_quickTable->setHorizontalHeaderLabels({tr("Name"), tr("Payload"), tr("Act")});
+    m_quickNameEdit->setPlaceholderText(tr("Command name..."));
+    m_quickDataEdit->setPlaceholderText(tr("Text or hex bytes..."));
+    m_quickAddBtn->setText(tr("Add / Save"));
+    m_quickDelBtn->setText(tr("Delete"));
+
+    auto retranslateChecksumCombo = [this](QComboBox *cb) {
+        cb->setItemText(0, tr("No CRC"));
+        cb->setItemText(1, tr("CRC16-Modbus LE"));
+        cb->setItemText(2, tr("CRC16-Modbus BE"));
+        cb->setItemText(3, tr("Sum8"));
+        cb->setItemText(4, tr("XOR8"));
+    };
+    retranslateChecksumCombo(m_checksumCombo);
+    retranslateChecksumCombo(m_quickChecksumCombo);
+
     m_sendEdit->setPlaceholderText(tr("Enter text or hex bytes to send (Up/Down for history)..."));
     m_clearHistoryBtn->setText(tr("Clear History"));
     m_hexSendCheck->setText(tr("HEX Send"));
@@ -984,6 +1605,7 @@ void SerialPanel::retranslateUi()
     m_sendBtn->setText(m_repeatTimer->isActive() ? tr("Stop Send") : tr("Send"));
     m_resetStatsBtn->setText(tr("Reset Counters"));
 
+    refreshQuickCommandsTable(m_quickTable->currentRow());
     updateHistoryButtonState();
     updateFilterStatsLabel();
     updateStatsText(m_lastRx, m_lastTx, m_lastRate);

@@ -144,9 +144,13 @@ QVector<IsdNamedReg> Isd2360Image::namedConfigRegisters()
         {0x08, QStringLiteral("CFG08"), QStringLiteral("CH0_CNTR (Channel 0 Loop/Event Counter)")},
         {0x09, QStringLiteral("CFG09"), QStringLiteral("CH1_CNTR (Channel 1 Loop/Event Counter)")},
         {0x0A, QStringLiteral("CFG0A"), QStringLiteral("CH2_CNTR (Channel 2 Loop/Event Counter)")},
-        {0x1C, QStringLiteral("CFG1C"), QStringLiteral("GPIO_DIR (GPIO Pin Direction)")},
-        {0x1D, QStringLiteral("CFG1D"), QStringLiteral("GPIO_AF (GPIO Alternate Function)")},
-        {0x1E, QStringLiteral("CFG1E"), QStringLiteral("GPIO_OUT (GPIO Output / Pull)")},
+        {0x19, QStringLiteral("CFG19"), QStringLiteral("GPIO_DO (GPIO Output Data)")},
+        {0x1A, QStringLiteral("CFG1A"), QStringLiteral("GPIO_OE (GPIO Output Enable)")},
+        {0x1B, QStringLiteral("CFG1B"), QStringLiteral("GPIO_PE (GPIO Pull Enable)")},
+        {0x1C, QStringLiteral("CFG1C"), QStringLiteral("GPIO_DIN (GPIO Input Data, RO)")},
+        {0x1D, QStringLiteral("CFG1D"), QStringLiteral("GPIO_PS (GPIO Pull Select)")},
+        {0x1E, QStringLiteral("CFG1E"), QStringLiteral("AF1 (GPIO Alternate Function 1)")},
+        {0x1F, QStringLiteral("CFG1F"), QStringLiteral("AF0 (GPIO Alternate Function 0 / Bit4=RDY)")},
     };
 }
 
@@ -157,9 +161,18 @@ IsdProject Isd2360Image::createDefaultProject()
     proj.pmp = 0x0000;
     proj.flashCapacityBytes = kDefaultFlashBytes;
 
+    IsdVmStep pathCfgStep;
+    pathCfgStep.type = IsdVmOpType::CfgWrite;
+    pathCfgStep.regAddr = 0x02U;
+    pathCfgStep.regVal = 0x44U;
+
+    IsdVmStep finishStep;
+    finishStep.type = IsdVmOpType::Finish;
+
     IsdVmItem poi;
     poi.name = QStringLiteral("POI");
     poi.isSystem = true;
+    poi.steps = {pathCfgStep, finishStep};
 
     IsdVmItem pu;
     pu.name = QStringLiteral("PU");
@@ -168,6 +181,7 @@ IsdProject Isd2360Image::createDefaultProject()
     IsdVmItem wakeup;
     wakeup.name = QStringLiteral("WAKEUP");
     wakeup.isSystem = true;
+    wakeup.steps = {pathCfgStep, finishStep};
 
     proj.vms = {poi, pu, wakeup};
     return proj;

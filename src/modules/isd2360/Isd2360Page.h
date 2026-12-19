@@ -7,6 +7,7 @@
 #include <QByteArray>
 #include <QWidget>
 
+class QAction;
 class QCheckBox;
 class QComboBox;
 class QDragEnterEvent;
@@ -16,6 +17,7 @@ class QFrame;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QMenu;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
@@ -57,6 +59,9 @@ private slots:
     void onPreviewRawClicked();
     void onPreviewDecodedClicked();
     void onStopAudioClicked();
+    void onNormalizeVpClicked();
+    void onTrimSilenceVpClicked();
+    void onBatchAudioProcess(bool doTrim, bool doNormalize);
 
     void onAddVmClicked();
     void onRemoveVmClicked();
@@ -106,6 +111,8 @@ private:
 
     bool addWavFiles(const QStringList &paths);
     bool importImageFile(const QString &path);
+    bool processVpItemAudio(int index, bool doTrim, bool doNormalize,
+                            double *gainDbOut = nullptr, int *trimmedMsOut = nullptr);
     void playWavBuffer(const QVector<int16_t> &pcm, uint32_t sampleRate);
     IsdProgOptions collectProgOptions() const;
     bool ensureBuiltImage(bool rebuildAlways = true);
@@ -118,6 +125,7 @@ private:
     bool m_deviceIdle = false;
     bool m_externalLocked = false;
     bool m_updatingVpTable = false;
+    bool m_restoringConfig = false;
     QString m_projectPath;
     QByteArray m_activePreviewWav;
 
@@ -153,6 +161,13 @@ private:
     QPushButton *m_playRawBtn = nullptr;
     QPushButton *m_playDecBtn = nullptr;
     QPushButton *m_stopAudioBtn = nullptr;
+    QPushButton *m_normalizeVpBtn = nullptr;
+    QPushButton *m_trimSilenceVpBtn = nullptr;
+    QPushButton *m_batchAudioBtn = nullptr;
+    QMenu *m_batchAudioMenu = nullptr;
+    QAction *m_batchTrimAct = nullptr;
+    QAction *m_batchNormAct = nullptr;
+    QAction *m_batchBothAct = nullptr;
     QTableWidget *m_vpTable = nullptr;
 
     // Tab 2: Voice Macros

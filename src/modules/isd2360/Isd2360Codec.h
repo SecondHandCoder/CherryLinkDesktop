@@ -89,6 +89,16 @@ public:
                                          uint32_t srcHz,
                                          uint32_t dstHz);
 
+    static QVector<int16_t> normalizePcm(const QVector<int16_t> &input,
+                                         double targetDbfs = -6.0,
+                                         double *appliedGainDbOut = nullptr);
+
+    static QVector<int16_t> trimSilencePcm(const QVector<int16_t> &input,
+                                           uint32_t sampleRate,
+                                           double thresholdDbfs = -40.0,
+                                           int keepMarginMs = 15,
+                                           int *trimmedSamplesOut = nullptr);
+
     static bool encodeVp(const QVector<int16_t> &monoPcmAtTargetRate,
                          IsdSampleRate sr,
                          IsdCompression comp,
