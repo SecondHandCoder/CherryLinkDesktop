@@ -194,6 +194,35 @@ public slots:
         if (!m_transport.isDeviceStillPresent(deviceInfo()))
         {
             handleDeviceRemoved();
+            return;
+        }
+
+        // Periodically verify the live WinUSB/libusb handle in Idle mode to catch silent
+        // brownout re-enumerations that keep the exact same winDevicePath string.
+        if (curState == DeviceState::Idle && m_transport.isOpen())
+        {
+            if (++m_idleHealthPollTick >= 2U)
+            {
+                m_idleHealthPollTick = 0U;
+                if (!m_transport.isHandleAlive())
+                {
+                    AppLog::instance().warning(
+                        QStringLiteral("USB"),
+                        QStringLiteral("Detected stale CherryLink handle in Idle mode; attempting reopen..."));
+                    if (reopenTransportHandle(1000, false))
+                    {
+                        refreshIdentityAndIdle();
+                    }
+                    else
+                    {
+                        handleDeviceRemoved();
+                    }
+                }
+            }
+        }
+        else
+        {
+            m_idleHealthPollTick = 0U;
         }
     }
 
@@ -295,7 +324,7 @@ public slots:
 
         uint32_t actualHz = 0;
         QString err;
-        if (!DapProtocol::enterProgMode(m_transport, protoBus, 0x00, clkHz, &actualHz, &err))
+        if (!enterProgModeWithRecovery(protoBus, 0x00, clkHz, &actualHz, err))
         {
             emit modeTransitionFailed(err);
             return;
@@ -1643,9 +1672,12 @@ public slots:
         const DapProtocol::ProgBusMode protoBus =
             (targetMode == PinoutMode::I2c) ? DapProtocol::ProgBusI2c : DapProtocol::ProgBusSpi;
         uint32_t actualHz = 0U;
-        if (!DapProtocol::enterProgMode(m_transport, protoBus, 0U, clkHz, &actualHz, &errOut))
+        if (!enterProgModeWithRecovery(protoBus, 0U, clkHz, &actualHz, errOut))
         {
-            setState(DeviceState::Idle, PinoutMode::Idle);
+            if (state() != DeviceState::Disconnected)
+            {
+                setState(DeviceState::Idle, PinoutMode::Idle);
+            }
             return false;
         }
         m_busDebugActive = true;
@@ -1676,6 +1708,21 @@ public slots:
         emit busDebugClosed();
     }
 
+    void recoverBusDebugAfterFatalError()
+    {
+        m_busDebugActive = false;
+        m_busDebugMode = PinoutMode::Idle;
+        m_busDebugClkHz = 0U;
+        if (reopenTransportHandle(1500, false))
+        {
+            setState(DeviceState::Idle, PinoutMode::Idle);
+        }
+        else
+        {
+            handleDeviceRemoved();
+        }
+    }
+
     void handleBusDebugSpiXfer(quint32 clkHz, bool keepCs, const QByteArray &txData, quint16 rxLen)
     {
         QString err;
@@ -1687,6 +1734,10 @@ public slots:
         QByteArray rxData;
         if (!ProgrammerProtocol::spiXfer(m_transport, keepCs, txData, rxLen, rxData, &err))
         {
+            if (m_transport.lastTransferFatal())
+            {
+                recoverBusDebugAfterFatalError();
+            }
             emit busDebugXferFinished(false, QByteArray(), err);
             return;
         }
@@ -1709,6 +1760,10 @@ public slots:
         QByteArray rxData;
         if (!ProgrammerProtocol::i2cXfer(m_transport, dev7b, txData, rxLen, rxData, &err))
         {
+            if (m_transport.lastTransferFatal())
+            {
+                recoverBusDebugAfterFatalError();
+            }
             emit busDebugXferFinished(false, QByteArray(), err);
             return;
         }
@@ -1733,6 +1788,10 @@ public slots:
         QVector<uint8_t> found;
         if (!ProgrammerProtocol::i2cScanBus(m_transport, found, &err))
         {
+            if (m_transport.lastTransferFatal())
+            {
+                recoverBusDebugAfterFatalError();
+            }
             emit i2cScanBusFinished(false, addrs, err);
             return;
         }
@@ -1757,6 +1816,10 @@ public slots:
         }
         if (!ProgrammerProtocol::setPin(m_transport, pinMask, pinVal, &err))
         {
+            if (m_transport.lastTransferFatal())
+            {
+                recoverBusDebugAfterFatalError();
+            }
             emit busDebugPinFinished(false, err);
             return;
         }
@@ -2224,6 +2287,122 @@ signals:
     void isdControlFinished(bool ok, const QString &summary, const QByteArray &rxData);
 
 private:
+    bool reopenTransportHandle(int waitTimeoutMs = 2000, bool expectBootloader = false)
+    {
+        UsbDeviceInfo savedInfo = m_transport.openedDeviceInfo();
+        if (!savedInfo.isValid())
+        {
+            savedInfo = deviceInfo();
+        }
+        if (!savedInfo.isValid())
+        {
+            return false;
+        }
+
+        m_transport.close();
+
+        // Allow Windows kernel/WinUSB stack to finish releasing the stale handle before reopening
+        QThread::msleep(120);
+
+        QElapsedTimer timer;
+        timer.start();
+        QString lastErr;
+        do
+        {
+            const QVector<UsbDeviceInfo> devs = m_transport.enumerateDevices();
+            for (const UsbDeviceInfo &d : devs)
+            {
+                if (d.permissionDenied || d.isBootloader != expectBootloader ||
+                    !matchesTarget(d, savedInfo, true))
+                {
+                    continue;
+                }
+                QString reopenErr;
+                if (m_transport.open(d, &reopenErr, nullptr))
+                {
+                    updateDeviceInfo(m_transport.openedDeviceInfo());
+                    (void)m_transport.drainInPipe(8, 50);
+                    AppLog::instance().info(
+                        QStringLiteral("USB"),
+                        QStringLiteral("Reopened CherryLink USB handle (%1).")
+                            .arg(m_transport.openedDeviceInfo().uniqueKey()));
+                    return true;
+                }
+                lastErr = reopenErr;
+            }
+            if (timer.elapsed() >= waitTimeoutMs)
+            {
+                break;
+            }
+            QThread::msleep(150);
+        } while (timer.elapsed() < waitTimeoutMs);
+
+        AppLog::instance().warning(
+            QStringLiteral("USB"),
+            QStringLiteral("Failed to reopen CherryLink USB handle after %1 ms: %2")
+                .arg(waitTimeoutMs)
+                .arg(lastErr.isEmpty() ? QStringLiteral("device not present") : lastErr));
+        return false;
+    }
+
+    bool enterProgModeWithRecovery(DapProtocol::ProgBusMode protoBus,
+                                   uint8_t flags,
+                                   uint32_t clkHz,
+                                   uint32_t *actualHz,
+                                   QString &errOut)
+    {
+        m_transport.clearLastTransferFatal();
+        if (DapProtocol::enterProgMode(m_transport, protoBus, flags, clkHz, actualHz, &errOut))
+        {
+            return true;
+        }
+
+        const QString firstErr = errOut;
+        const bool fatal = m_transport.lastTransferFatal();
+        AppLog::instance().warning(
+            QStringLiteral("Flash"),
+            QStringLiteral("PROG_SUB_ENTER failed (fatal=%1): %2; attempting recovery...")
+                .arg(fatal ? 1 : 0)
+                .arg(firstErr));
+
+        if (fatal)
+        {
+            if (!reopenTransportHandle(2000, false))
+            {
+                handleDeviceRemoved();
+                errOut = QStringLiteral("%1 (USB handle reopen failed; device disconnected)")
+                             .arg(firstErr);
+                return false;
+            }
+            (void)DapProtocol::sendDisconnect(m_transport, nullptr);
+        }
+        else
+        {
+            recoverProgrammerLink(false);
+            if (!m_transport.isOpen())
+            {
+                handleDeviceRemoved();
+                errOut = QStringLiteral("%1 (USB link recovery lost device)").arg(firstErr);
+                return false;
+            }
+        }
+
+        m_transport.clearLastTransferFatal();
+        if (DapProtocol::enterProgMode(m_transport, protoBus, flags, clkHz, actualHz, &errOut))
+        {
+            AppLog::instance().info(
+                QStringLiteral("Flash"),
+                QStringLiteral("PROG_SUB_ENTER succeeded after automatic USB handle recovery."));
+            return true;
+        }
+
+        if (m_transport.lastTransferFatal())
+        {
+            handleDeviceRemoved();
+        }
+        return false;
+    }
+
     bool beginIsdTask(const IsdProgOptions &opts, bool powerUpInit, QString &errOut)
     {
         if (m_busyOperation || state() != DeviceState::Idle || !m_transport.isOpen())
@@ -2250,8 +2429,8 @@ private:
         setLocked(true);
 
         uint32_t actualHz = 0U;
-        if (!DapProtocol::enterProgMode(m_transport, DapProtocol::ProgBusIsd2360, 0x00U,
-                                        opts.spiClockHz, &actualHz, &errOut))
+        if (!enterProgModeWithRecovery(DapProtocol::ProgBusIsd2360, 0x00U,
+                                       opts.spiClockHz, &actualHz, errOut))
         {
             setLocked(false);
             m_busyOperation = false;
@@ -2280,7 +2459,10 @@ private:
         {
             (void)DapProtocol::exitProgMode(m_transport, nullptr);
         }
-        setState(DeviceState::Idle, PinoutMode::Idle);
+        if (state() != DeviceState::Disconnected && m_transport.isOpen())
+        {
+            setState(DeviceState::Idle, PinoutMode::Idle);
+        }
         setLocked(false);
         m_busyOperation = false;
     }
@@ -2316,7 +2498,7 @@ private:
         setLocked(true);
 
         uint32_t actualHz = 0U;
-        if (!DapProtocol::enterProgMode(m_transport, protoBus, 0x00U, clkHz, &actualHz, &errOut))
+        if (!enterProgModeWithRecovery(protoBus, 0x00U, clkHz, &actualHz, errOut))
         {
             setLocked(false);
             m_busyOperation = false;
@@ -2335,6 +2517,25 @@ private:
     {
         if (!m_transport.isOpen())
         {
+            return;
+        }
+
+        if (m_transport.lastTransferFatal())
+        {
+            AppLog::instance().warning(
+                QStringLiteral("Flash"),
+                QStringLiteral("Fatal USB transport error detected; skipping pipe drain and reopening handle..."));
+            if (reopenTransportHandle(2500, false))
+            {
+                (void)m_transport.drainInPipe(8, 50);
+                (void)ProgrammerProtocol::sendAbort(m_transport);
+                QThread::msleep(40);
+                (void)m_transport.drainInPipe(8, 50);
+            }
+            else
+            {
+                handleDeviceRemoved();
+            }
             return;
         }
 
@@ -2403,29 +2604,19 @@ private:
         }
 
         // Last-resort host handle reopen to clear stuck kernel/WinUSB pipe state without replugging
-        const UsbDeviceInfo savedInfo = m_transport.openedDeviceInfo();
-        if (savedInfo.vid != 0)
+        if (reopenTransportHandle(2000, false))
         {
-            m_transport.close();
-            QThread::msleep(150);
-            QString reopenErr;
-            if (m_transport.open(savedInfo, &reopenErr, nullptr))
-            {
-                updateDeviceInfo(m_transport.openedDeviceInfo());
-                (void)m_transport.drainInPipe(16, 100);
-                (void)ProgrammerProtocol::sendAbort(m_transport);
-                QThread::msleep(50);
-                (void)m_transport.drainInPipe(16, 100);
-                AppLog::instance().info(
-                    QStringLiteral("Flash"),
-                    QStringLiteral("Reopened CherryLink USB handle during programmer link recovery."));
-            }
-            else
-            {
-                AppLog::instance().warning(
-                    QStringLiteral("Flash"),
-                    QStringLiteral("USB handle reopen failed during recovery: %1").arg(reopenErr));
-            }
+            (void)m_transport.drainInPipe(16, 100);
+            (void)ProgrammerProtocol::sendAbort(m_transport);
+            QThread::msleep(50);
+            (void)m_transport.drainInPipe(16, 100);
+            AppLog::instance().info(
+                QStringLiteral("Flash"),
+                QStringLiteral("Reopened CherryLink USB handle during programmer link recovery."));
+        }
+        else
+        {
+            handleDeviceRemoved();
         }
     }
 
@@ -2611,7 +2802,10 @@ private:
         {
             (void)DapProtocol::exitProgMode(m_transport, nullptr);
         }
-        setState(DeviceState::Idle, PinoutMode::Idle);
+        if (state() != DeviceState::Disconnected && m_transport.isOpen())
+        {
+            setState(DeviceState::Idle, PinoutMode::Idle);
+        }
         setLocked(false);
         m_busyOperation = false;
     }
@@ -2886,6 +3080,7 @@ private:
     bool m_busDebugActive = false;
     PinoutMode m_busDebugMode = PinoutMode::Idle;
     uint32_t m_busDebugClkHz = 0U;
+    uint8_t m_idleHealthPollTick = 0U;
     UsbDeviceInfo m_activeInfo;
     DeviceIdentity m_identity;
     QString m_lastPermErrKey;

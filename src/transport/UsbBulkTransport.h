@@ -39,6 +39,10 @@ public:
 
     bool open(const UsbDeviceInfo &target, QString *errorOut = nullptr, int *libusbErrOut = nullptr);
     void close();
+    bool isHandleAlive();
+
+    bool lastTransferFatal() const { return m_lastTransferFatal; }
+    void clearLastTransferFatal() { m_lastTransferFatal = false; }
 
     const UsbDeviceInfo &openedDeviceInfo() const { return m_openedInfo; }
     uint16_t maxPacketSize() const { return m_openedInfo.maxPacketSize; }
@@ -58,6 +62,8 @@ public:
 
     static void classifyBootloaderFlags(UsbDeviceInfo &info);
     static QString errorString(int libusbErr);
+    static bool isFatalWinUsbError(unsigned long winErr);
+    static bool isFatalLibusbError(int libusbErr);
 
 private:
     bool inspectDevice(libusb_device *dev, UsbDeviceInfo &outInfo) const;
@@ -67,6 +73,7 @@ private:
     libusb_device_handle *m_handle = nullptr;
     UsbDeviceInfo m_openedInfo;
     bool m_interfaceClaimed = false;
+    bool m_lastTransferFatal = false;
 
 #ifdef Q_OS_WIN
     void *m_winFileHandle = reinterpret_cast<void *>(-1);

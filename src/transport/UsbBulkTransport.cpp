@@ -1029,6 +1029,7 @@ bool UsbBulkTransport::open(const UsbDeviceInfo &target, QString *errorOut, int 
                     }
 
                     classifyBootloaderFlags(m_openedInfo);
+                    m_lastTransferFatal = false;
                     return true;
                 }
             }
@@ -1172,6 +1173,7 @@ bool UsbBulkTransport::open(const UsbDeviceInfo &target, QString *errorOut, int 
     }
 
     m_interfaceClaimed = true;
+    m_lastTransferFatal = false;
     return true;
 }
 
@@ -1210,13 +1212,16 @@ void UsbBulkTransport::close()
         m_handle = nullptr;
     }
     m_openedInfo = UsbDeviceInfo {};
+    m_lastTransferFatal = false;
 }
 
-bool UsbBulkTransport::bulkWrite(const QByteArray &data,
-                                 int timeoutMs,
-                                 int *transferredOut,
-                                 QString *errorOut)
+bool UsbBulkTransport::isHandleAlive()
 {
+    if (!isOpen())
+    {
+        return false;
+    }
+
 #ifdef Q_OS_WIN
     if (m_useWinUsbNative)
     {
@@ -1224,6 +1229,67 @@ bool UsbBulkTransport::bulkWrite(const QByteArray &data,
         auto hWinUsb = static_cast<WINUSB_INTERFACE_HANDLE>(m_winUsbHandle);
         if (!hWinUsb || !api.isAvailable())
         {
+            m_lastTransferFatal = true;
+            return false;
+        }
+
+        USB_DEVICE_DESCRIPTOR devDesc {};
+        ULONG descLen = 0;
+        if (api.getDescriptor(hWinUsb, USB_DEVICE_DESCRIPTOR_TYPE, 0, 0,
+                              reinterpret_cast<PUCHAR>(&devDesc), sizeof(devDesc), &descLen) &&
+            descLen >= sizeof(USB_DEVICE_DESCRIPTOR))
+        {
+            return true;
+        }
+
+        const DWORD err = GetLastError();
+        if (isFatalWinUsbError(static_cast<unsigned long>(err)))
+        {
+            m_lastTransferFatal = true;
+            return false;
+        }
+        return true;
+    }
+#endif
+
+    if (!m_handle)
+    {
+        return false;
+    }
+
+    unsigned char statusBuf[2] = {0, 0};
+    const int rc = libusb_control_transfer(
+        m_handle,
+        static_cast<uint8_t>(LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_STANDARD |
+                             LIBUSB_RECIPIENT_DEVICE),
+        static_cast<uint8_t>(LIBUSB_REQUEST_GET_STATUS),
+        0,
+        0,
+        statusBuf,
+        sizeof(statusBuf),
+        200);
+    if (rc < 0 && isFatalLibusbError(rc))
+    {
+        m_lastTransferFatal = true;
+        return false;
+    }
+    return true;
+}
+
+bool UsbBulkTransport::bulkWrite(const QByteArray &data,
+                                 int timeoutMs,
+                                 int *transferredOut,
+                                 QString *errorOut)
+{
+    m_lastTransferFatal = false;
+#ifdef Q_OS_WIN
+    if (m_useWinUsbNative)
+    {
+        auto &api = WinUsbApi::instance();
+        auto hWinUsb = static_cast<WINUSB_INTERFACE_HANDLE>(m_winUsbHandle);
+        if (!hWinUsb || !api.isAvailable())
+        {
+            m_lastTransferFatal = true;
             if (errorOut)
             {
                 *errorOut = QStringLiteral("WinUSB device is not open");
@@ -1254,9 +1320,11 @@ bool UsbBulkTransport::bulkWrite(const QByteArray &data,
         }
         if (!ok)
         {
+            const DWORD err = GetLastError();
+            m_lastTransferFatal = isFatalWinUsbError(static_cast<unsigned long>(err));
             if (errorOut)
             {
-                *errorOut = formatWinError(GetLastError());
+                *errorOut = formatWinError(err);
             }
             return false;
         }
@@ -1276,6 +1344,7 @@ bool UsbBulkTransport::bulkWrite(const QByteArray &data,
 
     if (!m_handle)
     {
+        m_lastTransferFatal = true;
         if (errorOut)
         {
             *errorOut = QStringLiteral("USB device is not open");
@@ -1297,6 +1366,7 @@ bool UsbBulkTransport::bulkWrite(const QByteArray &data,
     }
     if (rc != LIBUSB_SUCCESS)
     {
+        m_lastTransferFatal = isFatalLibusbError(rc);
         if (errorOut)
         {
             *errorOut = errorString(rc);
@@ -1316,6 +1386,7 @@ bool UsbBulkTransport::bulkWrite(const QByteArray &data,
 
 bool UsbBulkTransport::bulkRead(QByteArray &outData, int maxLen, int timeoutMs, QString *errorOut)
 {
+    m_lastTransferFatal = false;
 #ifdef Q_OS_WIN
     if (m_useWinUsbNative)
     {
@@ -1323,6 +1394,7 @@ bool UsbBulkTransport::bulkRead(QByteArray &outData, int maxLen, int timeoutMs, 
         auto hWinUsb = static_cast<WINUSB_INTERFACE_HANDLE>(m_winUsbHandle);
         if (!hWinUsb || !api.isAvailable())
         {
+            m_lastTransferFatal = true;
             if (errorOut)
             {
                 *errorOut = QStringLiteral("WinUSB device is not open");
@@ -1350,10 +1422,12 @@ bool UsbBulkTransport::bulkRead(QByteArray &outData, int maxLen, int timeoutMs, 
             nullptr);
         if (!ok)
         {
+            const DWORD err = GetLastError();
+            m_lastTransferFatal = isFatalWinUsbError(static_cast<unsigned long>(err));
             outData.clear();
             if (errorOut)
             {
-                *errorOut = formatWinError(GetLastError());
+                *errorOut = formatWinError(err);
             }
             return false;
         }
@@ -1364,6 +1438,7 @@ bool UsbBulkTransport::bulkRead(QByteArray &outData, int maxLen, int timeoutMs, 
 
     if (!m_handle)
     {
+        m_lastTransferFatal = true;
         if (errorOut)
         {
             *errorOut = QStringLiteral("USB device is not open");
@@ -1382,6 +1457,7 @@ bool UsbBulkTransport::bulkRead(QByteArray &outData, int maxLen, int timeoutMs, 
         static_cast<unsigned int>(timeoutMs));
     if (rc != LIBUSB_SUCCESS)
     {
+        m_lastTransferFatal = isFatalLibusbError(rc);
         outData.clear();
         if (errorOut)
         {
@@ -1466,6 +1542,37 @@ bool UsbBulkTransport::transferPacket(const QByteArray &request,
 QString UsbBulkTransport::errorString(int libusbErr)
 {
     return QString::fromUtf8(libusb_strerror(static_cast<libusb_error>(libusbErr)));
+}
+
+bool UsbBulkTransport::isFatalWinUsbError(unsigned long winErr)
+{
+    switch (winErr)
+    {
+    case 2UL:    // ERROR_FILE_NOT_FOUND
+    case 6UL:    // ERROR_INVALID_HANDLE
+    case 21UL:   // ERROR_NOT_READY
+    case 22UL:   // ERROR_BAD_COMMAND ("设备不识别此命令。")
+    case 31UL:   // ERROR_GEN_FAILURE
+    case 55UL:   // ERROR_DEV_NOT_EXIST
+    case 1167UL: // ERROR_DEVICE_NOT_CONNECTED
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool UsbBulkTransport::isFatalLibusbError(int libusbErr)
+{
+    switch (libusbErr)
+    {
+    case LIBUSB_ERROR_IO:
+    case LIBUSB_ERROR_NO_DEVICE:
+    case LIBUSB_ERROR_NOT_FOUND:
+    case LIBUSB_ERROR_PIPE:
+        return true;
+    default:
+        return false;
+    }
 }
 
 } // namespace CherryLink
